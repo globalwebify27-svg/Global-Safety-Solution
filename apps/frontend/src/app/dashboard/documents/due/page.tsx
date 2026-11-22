@@ -269,7 +269,7 @@ export default function DueCertificatesPage() {
       <div className="rounded-xl border bg-card/50 backdrop-blur overflow-hidden">
         {filteredDocuments.length > 0 ? (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
+            <table className="w-full text-sm text-left min-w-[650px]">
               <thead className="text-xs text-muted-foreground uppercase bg-muted/50">
                 <tr>
                   <th className="px-6 py-4 font-medium">Certificate Name</th>
@@ -330,7 +330,7 @@ export default function DueCertificatesPage() {
                       {getStatusBadge(doc.status, doc.days_remaining)}
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end space-x-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center justify-end space-x-2 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                         {!isClient && (
                           <Button
                             variant="ghost"

@@ -543,7 +543,7 @@ export default function DashboardLayout({
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col h-[100dvh] overflow-hidden relative">
+      <main className="flex-1 flex flex-col h-[100dvh] overflow-hidden relative min-w-0">
         <header className="sticky top-0 z-40 h-16 border-b border-border bg-card/80 flex items-center justify-between lg:justify-end px-4 lg:px-8 backdrop-blur-xl shrink-0">
           <button 
             onClick={() => setIsMobileMenuOpen(true)}
@@ -578,9 +578,9 @@ export default function DashboardLayout({
           </div>
         </header>
         
-        <div className="flex-1 overflow-y-auto p-4 pb-16 sm:p-6 sm:pb-20 lg:p-10 lg:pb-24 relative scroll-smooth">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 pb-16 sm:p-6 sm:pb-20 lg:p-10 lg:pb-24 relative scroll-smooth min-w-0">
           <div className="absolute top-0 right-0 w-[60%] h-[60%] bg-blue-600/5 blur-[140px] rounded-full pointer-events-none -z-10" />
-          <div className="max-w-7xl mx-auto">
+          <div className="max-w-7xl mx-auto w-full min-w-0">
             {children}
           </div>
         </div>
