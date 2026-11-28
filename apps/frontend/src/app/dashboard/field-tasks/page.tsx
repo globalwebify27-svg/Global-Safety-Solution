@@ -621,6 +621,25 @@ export default function FieldTasksPage() {
         const data = await res.json();
         setSelectedTask(data);
         setTasks(prev => prev.map(t => t.id === taskId ? data : t));
+
+        const tempIds: Record<string, string> = {};
+        const fieldVals: Record<string, Record<string, string>> = {};
+        (data.items || []).forEach((item: any) => {
+          if (item.cert_template_id) {
+            tempIds[item.id] = item.cert_template_id;
+          }
+          if (item.cert_template_fields) {
+            try {
+              fieldVals[item.id] = typeof item.cert_template_fields === 'string'
+                ? JSON.parse(item.cert_template_fields)
+                : item.cert_template_fields;
+            } catch (e) {
+              console.error("Error parsing cert_template_fields", e);
+            }
+          }
+        });
+        setSelectedTemplateIds(prev => ({ ...prev, ...tempIds }));
+        setTemplateFieldValues(prev => ({ ...prev, ...fieldVals }));
       }
     } catch (e) {}
   };
@@ -1651,18 +1670,58 @@ export default function FieldTasksPage() {
                 onClick={async () => {
                   if (!token || !selectedTask) return;
                   try {
+                    const existingItems = selectedTask.items || [];
+                    const lastItem = existingItems.length > 0 ? existingItems[existingItems.length - 1] : null;
+
+                    const prevTemplateId = lastItem ? (selectedTemplateIds[lastItem.id] || lastItem.cert_template_id || "") : "";
+                    let prevFieldValues: Record<string, string> = {};
+                    if (lastItem) {
+                      if (templateFieldValues[lastItem.id]) {
+                        prevFieldValues = { ...templateFieldValues[lastItem.id] };
+                      } else if (lastItem.cert_template_fields) {
+                        try {
+                          prevFieldValues = typeof lastItem.cert_template_fields === 'string'
+                            ? JSON.parse(lastItem.cert_template_fields)
+                            : lastItem.cert_template_fields;
+                        } catch (e) {}
+                      }
+                    }
+
+                    const payload: any = {
+                      inspection_id: selectedTask.id,
+                      description: lastItem?.description || "General Safety Check",
+                      status: 'PENDING',
+                      notes: lastItem?.notes || '',
+                      scope: lastItem?.scope || '',
+                      recommendations: lastItem?.recommendations || '',
+                      cert_test_date: lastItem?.cert_test_date ? new Date(lastItem.cert_test_date).toISOString() : undefined,
+                      cert_expiry_date: lastItem?.cert_expiry_date ? new Date(lastItem.cert_expiry_date).toISOString() : undefined,
+                      cert_competency_no: lastItem?.cert_competency_no || undefined,
+                      cert_template_id: prevTemplateId || undefined,
+                      cert_template_fields: Object.keys(prevFieldValues).length > 0 ? JSON.stringify(prevFieldValues) : undefined,
+                    };
+
                     const res = await fetch(`${API_BASE_URL}/inspections/item`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-                      body: JSON.stringify({
-                        inspection_id: selectedTask.id,
-                        description: "General Safety Check",
-                        status: 'PENDING',
-                        notes: ''
-                      })
+                      body: JSON.stringify(payload)
                     });
                     if (res.ok) {
-                      toast.success("New observation section added!");
+                      const newItem = await res.json();
+                      toast.success("New equipment certificate added with copied details!");
+
+                      if (newItem?.id) {
+                        if (prevTemplateId) {
+                          setSelectedTemplateIds(prev => ({ ...prev, [newItem.id]: prevTemplateId }));
+                        }
+                        if (Object.keys(prevFieldValues).length > 0) {
+                          setTemplateFieldValues(prev => ({ ...prev, [newItem.id]: prevFieldValues }));
+                        }
+                        if (lastItem && itemValidityPeriods[lastItem.id]) {
+                          setItemValidityPeriods(prev => ({ ...prev, [newItem.id]: itemValidityPeriods[lastItem.id] }));
+                        }
+                      }
+
                       await refreshSelectedTask(selectedTask.id);
                     }
                   } catch (err) {

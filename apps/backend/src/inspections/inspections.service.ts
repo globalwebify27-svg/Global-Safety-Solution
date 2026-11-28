@@ -727,29 +727,62 @@ export class InspectionsService {
       }
     }
 
-    // Calculate sort_order for new item (append at end)
-    const existingItems = await this.prisma.inspectionItem.findMany({
+    // Retrieve the most recent existing item to copy filled values if new ones are omitted
+    const lastExistingItem = await this.prisma.inspectionItem.findFirst({
       where: { inspection_id: data.inspection_id },
-      select: { sort_order: true },
       orderBy: { sort_order: 'desc' },
-      take: 1,
     });
-    const nextSortOrder = (existingItems[0]?.sort_order ?? -1) + 1;
+
+    const nextSortOrder = (lastExistingItem?.sort_order ?? -1) + 1;
+
+    const scope = data.scope !== undefined && data.scope !== null && data.scope !== ''
+      ? data.scope
+      : (lastExistingItem?.scope || null);
+
+    const certTemplateId = data.cert_template_id !== undefined && data.cert_template_id !== null && data.cert_template_id !== ''
+      ? data.cert_template_id
+      : (lastExistingItem?.cert_template_id || null);
+
+    const certTemplateFields = data.cert_template_fields !== undefined && data.cert_template_fields !== null && data.cert_template_fields !== ''
+      ? data.cert_template_fields
+      : (lastExistingItem?.cert_template_fields || null);
+
+    const certTestDate = data.cert_test_date
+      ? new Date(data.cert_test_date)
+      : (lastExistingItem?.cert_test_date || null);
+
+    const certExpiryDate = data.cert_expiry_date
+      ? new Date(data.cert_expiry_date)
+      : (lastExistingItem?.cert_expiry_date || null);
+
+    const notes = data.notes !== undefined && data.notes !== null && data.notes !== ''
+      ? data.notes
+      : (lastExistingItem?.notes || '');
+
+    const recommendations = data.recommendations !== undefined && data.recommendations !== null && data.recommendations !== ''
+      ? data.recommendations
+      : (lastExistingItem?.recommendations || null);
+
+    if (!compNo && lastExistingItem?.cert_competency_no) {
+      compNo = lastExistingItem.cert_competency_no;
+    }
 
     const item = await this.prisma.inspectionItem.create({
       data: {
         inspection_id: data.inspection_id,
-        description: data.description,
+        description: data.description || lastExistingItem?.description || 'General Safety Check',
         status: data.status || 'PENDING',
-        notes: data.notes || '',
-        scope: data.scope || null,
-        recommendations: data.recommendations || null,
+        notes: notes,
+        scope: scope,
+        recommendations: recommendations,
         expenditure: data.expenditure || 0,
         photo_url: data.photo_url || null,
         cert_ref_no: data.cert_ref_no || null,
-        cert_test_date: data.cert_test_date ? new Date(data.cert_test_date) : null,
-        cert_expiry_date: data.cert_expiry_date ? new Date(data.cert_expiry_date) : null,
+        cert_test_date: certTestDate,
+        cert_expiry_date: certExpiryDate,
         cert_competency_no: compNo,
+        cert_template_id: certTemplateId,
+        cert_template_fields: certTemplateFields,
         sort_order: nextSortOrder,
       },
     });
