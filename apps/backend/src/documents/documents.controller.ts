@@ -13,6 +13,7 @@ import {
   Headers,
   UseInterceptors,
   UploadedFile,
+  BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -155,7 +156,7 @@ export class DocumentsController {
       }
 
       // Re-throw BadRequestException as-is (validation errors from file validation)
-      if (error?.status === 400) {
+      if (error?.status === 400 || error instanceof BadRequestException) {
         throw error;
       }
       throw new InternalServerErrorException(error?.message || 'Document creation failed');

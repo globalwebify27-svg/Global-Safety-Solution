@@ -24,7 +24,8 @@ import {
   ShieldCheck,
   Sparkles,
   Pencil,
-  Trash2
+  Trash2,
+  ExternalLink
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
@@ -90,92 +91,22 @@ interface Inspection {
 }
 
 function PdfPreviewer({ url }: { url: string }) {
-  const [pdfDoc, setPdfDoc] = useState<any>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [libLoaded, setLibLoaded] = useState(false);
-  const canvasRefs = useRef<Record<number, HTMLCanvasElement | null>>({});
-
-  useEffect(() => {
-    if ((window as any).pdfjsLib) {
-      setLibLoaded(true);
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-    script.async = true;
-    script.onload = () => {
-      (window as any).pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      setLibLoaded(true);
-    };
-    document.body.appendChild(script);
-  }, []);
-
-  useEffect(() => {
-    if (!libLoaded || !url) return;
-
-    const pdfjsLib = (window as any).pdfjsLib;
-    const loadingTask = pdfjsLib.getDocument(url);
-    loadingTask.promise.then(
-      (pdf: any) => {
-        setPdfDoc(pdf);
-        setNumPages(pdf.numPages);
-      },
-      (reason: any) => {
-        console.error("Error loading PDF: ", reason);
-      }
-    );
-  }, [libLoaded, url]);
-
-  useEffect(() => {
-    if (!pdfDoc || numPages === 0) return;
-
-    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-      const renderPage = (num: number) => {
-        pdfDoc.getPage(num).then((page: any) => {
-          const canvas = canvasRefs.current[num];
-          if (!canvas) return;
-
-          const context = canvas.getContext("2d");
-          if (!context) return;
-
-          const viewport = page.getViewport({ scale: 2.2 });
-          canvas.height = viewport.height;
-          canvas.width = viewport.width;
-
-          const renderContext = {
-            canvasContext: context,
-            viewport: viewport,
-          };
-          page.render(renderContext);
-        });
-      };
-      renderPage(pageNum);
-    }
-  }, [pdfDoc, numPages]);
-
-  if (!libLoaded) {
-    return (
-      <div className="flex flex-col items-center justify-center h-[50vh] w-full gap-3">
-        <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
-        <p className="text-xs font-bold text-muted-foreground uppercase">Loading viewer...</p>
-      </div>
-    );
-  }
+  const [loading, setLoading] = useState(true);
 
   return (
-    <div className="w-full h-full overflow-y-auto p-4 flex flex-col items-center gap-6 bg-slate-900/50">
-      {Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => (
-        <div key={pageNum} className="bg-white p-4 shadow-xl rounded-xl border border-slate-200/50 relative w-full max-w-[1000px]">
-          <canvas
-            ref={(el) => { canvasRefs.current[pageNum] = el; }}
-            className="w-full h-auto rounded-lg shadow-sm bg-white"
-          />
-          <span className="absolute bottom-6 right-6 bg-slate-900/80 text-white text-[10px] px-2.5 py-1 rounded-full font-bold uppercase select-none shadow">
-            Page {pageNum} of {numPages}
-          </span>
+    <div className="w-full h-full min-h-[550px] relative bg-slate-950 flex flex-col rounded-xl overflow-hidden">
+      {loading && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-sm gap-3">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+          <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Loading document...</p>
         </div>
-      ))}
+      )}
+      <iframe
+        src={`${url}#toolbar=1`}
+        title="Inspection Report PDF Preview"
+        className="w-full h-full min-h-[550px] border-0 flex-1 bg-white"
+        onLoad={() => setLoading(false)}
+      />
     </div>
   );
 }
@@ -265,21 +196,23 @@ export default function InspectionsPage() {
   const getAbsoluteFileUrl = (url: string | null | undefined) => {
     if (!url) return "";
     
-    let cleanPath = url.trim();
-    
-    // Remove wrapping quotes/brackets
-    cleanPath = cleanPath.replace(/[\[\]"']/g, '').trim();
+    let cleanPath = url.trim().replace(/[\[\]"']/g, '').trim();
+    if (!cleanPath) return "";
 
-    // Check if it already starts with http:// or https://
+    // If it already starts with http:// or https://
     if (cleanPath.startsWith("http://") || cleanPath.startsWith("https://")) {
-      try {
-        const parsedUrl = new URL(cleanPath);
-        cleanPath = parsedUrl.pathname + parsedUrl.search;
-      } catch (e) {
-        // Fallback
+      const idx = cleanPath.indexOf("/public/uploads");
+      if (idx !== -1) {
+        cleanPath = cleanPath.substring(idx);
+      } else if (cleanPath.includes("localhost") || cleanPath.includes("127.0.0.1")) {
+        try {
+          const parsedUrl = new URL(cleanPath);
+          cleanPath = parsedUrl.pathname + parsedUrl.search;
+        } catch (e) {}
+      } else {
+        return cleanPath;
       }
     } else {
-      // If it contains domain/public/uploads/xxx, find the public/uploads segment
       const idx = cleanPath.indexOf("public/uploads");
       if (idx !== -1) {
         cleanPath = "/" + cleanPath.substring(idx);
@@ -766,10 +699,14 @@ export default function InspectionsPage() {
       if (schedulePdf) {
         const formData = new FormData();
         formData.append('file', schedulePdf);
-        formData.append('name', `Inspection PDF - ${scheduleForm.client_id}`);
+        formData.append('name', schedulePdf.name || `Inspection PDF - ${scheduleForm.client_id}`);
         formData.append('category', 'OTHER');
+        formData.append('file_type', 'PDF');
         if (scheduleForm.client_id) {
           formData.append('client_id', scheduleForm.client_id);
+        }
+        if (scheduleForm.project_id) {
+          formData.append('project_id', scheduleForm.project_id);
         }
 
         const uploadRes = await fetch(`${API_BASE_URL}/documents`, {
@@ -782,7 +719,8 @@ export default function InspectionsPage() {
           const uploadData = await uploadRes.json();
           uploadedPdfUrl = uploadData.file_url;
         } else {
-          toast.error("Failed to upload PDF report");
+          const errData = await uploadRes.json().catch(() => null);
+          toast.error(errData?.message || "Failed to upload PDF report");
           return;
         }
       }
@@ -1549,16 +1487,32 @@ export default function InspectionsPage() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label>Inspection PDF (Optional)</Label>
+                    <div className="flex items-center justify-between">
+                      <Label>Inspection PDF (Optional)</Label>
+                      {schedulePdf && (
+                        <button
+                          type="button"
+                          onClick={() => setSchedulePdf(null)}
+                          className="text-xs text-red-500 hover:underline"
+                        >
+                          Remove attached PDF
+                        </button>
+                      )}
+                    </div>
                     <Input 
                       type="file" 
-                      accept="application/pdf"
+                      accept=".pdf,application/pdf"
                       onChange={(e) => {
                         const file = e.target.files?.[0] || null;
                         setSchedulePdf(file);
                       }}
                       className="h-11 bg-background border-border pt-2"
                     />
+                    {schedulePdf && (
+                      <p className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                        Attached: {schedulePdf.name} ({(schedulePdf.size / 1024).toFixed(1)} KB)
+                      </p>
+                    )}
                   </div>
                 </div>
                 <DialogFooter>
@@ -3090,9 +3044,28 @@ export default function InspectionsPage() {
             style={{ maxWidth: "96vw", width: "96vw", height: "95vh" }}
             className="flex flex-col p-6 bg-background border border-border rounded-2xl shadow-2xl"
           >
-            <DialogHeader className="flex flex-col gap-1 pb-2 border-b border-border/50">
-              <DialogTitle className="text-sm font-bold text-foreground">PDF Certificate Preview</DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground">Preview only mode (downloading restricted)</DialogDescription>
+            <DialogHeader className="flex flex-row items-center justify-between pb-3 border-b border-border/50">
+              <div>
+                <DialogTitle className="text-base font-bold text-foreground">Document Viewer</DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground">Inspection Reference Document</DialogDescription>
+              </div>
+              <div className="flex items-center gap-2 mr-6">
+                <a
+                  href={previewPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/10 text-blue-600 hover:bg-blue-600 hover:text-white border border-blue-600/20 rounded-xl text-xs font-bold transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open in New Tab
+                </a>
+                <a
+                  href={previewPdfUrl}
+                  download="inspection-document.pdf"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-muted text-foreground hover:bg-muted/80 border border-border rounded-xl text-xs font-bold transition-all"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download
+                </a>
+              </div>
             </DialogHeader>
             <div className="flex-1 w-full overflow-hidden bg-muted/10 rounded-xl relative min-h-[500px]">
               <PdfPreviewer url={previewPdfUrl} />

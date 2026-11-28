@@ -71,7 +71,15 @@ export class LocalStorageService {
 
         // 2. Sanitize and validate filename
         const sanitizedName = this.sanitizeFilename(originalName);
-        const ext = path.extname(sanitizedName).toLowerCase();
+        let ext = path.extname(sanitizedName).toLowerCase();
+
+        // If extension is missing, infer from fileMimeType if available
+        if (!ext && fileMimeType) {
+            if (fileMimeType.includes('pdf')) ext = '.pdf';
+            else if (fileMimeType.includes('jpeg') || fileMimeType.includes('jpg')) ext = '.jpg';
+            else if (fileMimeType.includes('png')) ext = '.png';
+            else if (fileMimeType.includes('webp')) ext = '.webp';
+        }
 
         // 3. Block dangerous executable extensions
         if (BLOCKED_EXTENSIONS.has(ext)) {
@@ -111,6 +119,19 @@ export class LocalStorageService {
      * Validates file content magic bytes against the declared extension.
      */
     private validateMimeBytes(buffer: Buffer, ext: string): void {
+        // Standard ISO 32000-1 allows %PDF to appear anywhere within the first 1024-2048 bytes
+        // (to account for UTF-8 BOM \xEF\xBB\xBF, leading newlines/comments, and scan wrappers)
+        if (ext === '.pdf') {
+            const headerLimit = Math.min(buffer.length, 2048);
+            const header = buffer.subarray(0, headerLimit).toString('latin1');
+            if (!header.includes('%PDF')) {
+                throw new BadRequestException(
+                    `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,
+                );
+            }
+            return;
+        }
+
         const sig = MIME_SIGNATURES.find((s) => s.ext.includes(ext));
         if (!sig) return;
 
@@ -120,7 +141,7 @@ export class LocalStorageService {
         );
 
         if (!matches) {
-            const strictExts = new Set(['.jpg', '.jpeg', '.png', '.gif', '.pdf', '.webp']);
+            const strictExts = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
             if (strictExts.has(ext)) {
                 throw new BadRequestException(
                     `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,

@@ -20,7 +20,8 @@ import {
   Loader2,
   Eye,
   ShieldCheck,
-  Sparkles
+  Sparkles,
+  ExternalLink
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -136,92 +137,22 @@ interface Task {
 }
 
 function PdfPreviewer({ url }: { url: string }) {
-  const [pdfDoc, setPdfDoc] = useState<any>(null);
-  const [numPages, setNumPages] = useState(0);
-  const [libLoaded, setLibLoaded] = useState(false);
-  const canvasRefs = useRef<Record<number, HTMLCanvasElement | null>>({});
-
-  useEffect(() => {
-    if ((window as any).pdfjsLib) {
-      setLibLoaded(true);
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-    script.async = true;
-    script.onload = () => {
-      (window as any).pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-      setLibLoaded(true);
-    };
-    document.body.appendChild(script);
-  }, []);
-
-  useEffect(() => {
-    if (!libLoaded || !url) return;
-
-    const pdfjsLib = (window as any).pdfjsLib;
-    const loadingTask = pdfjsLib.getDocument(url);
-    loadingTask.promise.then(
-      (pdf: any) => {
-        setPdfDoc(pdf);
-        setNumPages(pdf.numPages);
-      },
-      (reason: any) => {
-        console.error("Error loading PDF: ", reason);
-      }
-    );
-  }, [libLoaded, url]);
-
-  useEffect(() => {
-    if (!pdfDoc || numPages === 0) return;
-
-    for (let pageNum = 1; pageNum <= numPages; pageNum++) {
-      const renderPage = (num: number) => {
-        pdfDoc.getPage(num).then((page: any) => {
-          const canvas = canvasRefs.current[num];
-          if (!canvas) return;
-
-          const context = canvas.getContext("2d");
-          if (!context) return;
-
-          const viewport = page.getViewport({ scale: 2.2 });
-          canvas.height = viewport.height;
-          canvas.width = viewport.width;
-
-          const renderContext = {
-            canvasContext: context,
-            viewport: viewport,
-          };
-          page.render(renderContext);
-        });
-      };
-      renderPage(pageNum);
-    }
-  }, [pdfDoc, numPages]);
-
-  if (!libLoaded) {
-    return (
-      <div className="flex flex-col items-center justify-center h-[50vh] w-full gap-3">
-        <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
-        <p className="text-xs font-bold text-muted-foreground uppercase">Loading viewer...</p>
-      </div>
-    );
-  }
+  const [loading, setLoading] = useState(true);
 
   return (
-    <div className="w-full h-full overflow-y-auto p-4 flex flex-col items-center gap-6 bg-slate-900/50">
-      {Array.from({ length: numPages }, (_, idx) => idx + 1).map((pageNum) => (
-        <div key={pageNum} className="bg-white p-4 shadow-xl rounded-xl border border-slate-200/50 relative w-full max-w-[1000px]">
-          <canvas
-            ref={(el) => { canvasRefs.current[pageNum] = el; }}
-            className="w-full h-auto rounded-lg shadow-sm bg-white"
-          />
-          <span className="absolute bottom-6 right-6 bg-slate-900/80 text-white text-[10px] px-2.5 py-1 rounded-full font-bold uppercase select-none shadow">
-            Page {pageNum} of {numPages}
-          </span>
+    <div className="w-full h-full min-h-[550px] relative bg-slate-950 flex flex-col rounded-xl overflow-hidden">
+      {loading && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-slate-950/85 backdrop-blur-sm gap-3">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+          <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Loading document...</p>
         </div>
-      ))}
+      )}
+      <iframe
+        src={`${url}#toolbar=1`}
+        title="Inspection Report PDF Preview"
+        className="w-full h-full min-h-[550px] border-0 flex-1 bg-white"
+        onLoad={() => setLoading(false)}
+      />
     </div>
   );
 }
@@ -241,21 +172,23 @@ export default function FieldTasksPage() {
   const getAbsoluteFileUrl = (url: string | null | undefined) => {
     if (!url) return "";
     
-    let cleanPath = url.trim();
-    
-    // Remove wrapping quotes/brackets
-    cleanPath = cleanPath.replace(/[\[\]"']/g, '').trim();
+    let cleanPath = url.trim().replace(/[\[\]"']/g, '').trim();
+    if (!cleanPath) return "";
 
-    // Check if it already starts with http:// or https://
+    // If it already starts with http:// or https://
     if (cleanPath.startsWith("http://") || cleanPath.startsWith("https://")) {
-      try {
-        const parsedUrl = new URL(cleanPath);
-        cleanPath = parsedUrl.pathname + parsedUrl.search;
-      } catch (e) {
-        // Fallback
+      const idx = cleanPath.indexOf("/public/uploads");
+      if (idx !== -1) {
+        cleanPath = cleanPath.substring(idx);
+      } else if (cleanPath.includes("localhost") || cleanPath.includes("127.0.0.1")) {
+        try {
+          const parsedUrl = new URL(cleanPath);
+          cleanPath = parsedUrl.pathname + parsedUrl.search;
+        } catch (e) {}
+      } else {
+        return cleanPath;
       }
     } else {
-      // If it contains domain/public/uploads/xxx, find the public/uploads segment
       const idx = cleanPath.indexOf("public/uploads");
       if (idx !== -1) {
         cleanPath = "/" + cleanPath.substring(idx);
@@ -1825,11 +1758,28 @@ export default function FieldTasksPage() {
               <DialogHeader className="p-5 border-b border-slate-800 flex flex-row items-center justify-between shrink-0 bg-slate-950/80 backdrop-blur">
                 <div>
                   <DialogTitle className="text-lg font-black text-white uppercase tracking-wider flex items-center gap-2">
-                    <Eye className="w-5 h-5 text-blue-500" /> Secure Document Viewer
+                    <Eye className="w-5 h-5 text-blue-500" /> Document Viewer
                   </DialogTitle>
                   <DialogDescription className="text-xs text-slate-400 font-medium">
-                    Authorised Personnel Only. Saving, printing, and downloading have been disabled.
+                    Attached Inspection Reference Document
                   </DialogDescription>
+                </div>
+                <div className="flex items-center gap-2 mr-6">
+                  <a
+                    href={previewPdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white border border-blue-500/30 rounded-xl text-xs font-bold transition-all"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Open in New Tab
+                  </a>
+                  <a
+                    href={previewPdfUrl}
+                    download="inspection-reference.pdf"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700 rounded-xl text-xs font-bold transition-all"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download
+                  </a>
                 </div>
               </DialogHeader>
               <div className="flex-1 min-h-0 bg-slate-950 overflow-hidden relative">
@@ -1938,11 +1888,28 @@ export default function FieldTasksPage() {
             <DialogHeader className="p-5 border-b border-slate-800 flex flex-row items-center justify-between shrink-0 bg-slate-950/80 backdrop-blur">
               <div>
                 <DialogTitle className="text-lg font-black text-white uppercase tracking-wider flex items-center gap-2">
-                  <Eye className="w-5 h-5 text-blue-500" /> Secure Document Viewer
+                  <Eye className="w-5 h-5 text-blue-500" /> Document Viewer
                 </DialogTitle>
                 <DialogDescription className="text-xs text-slate-400 font-medium">
-                  Authorised Personnel Only. Saving, printing, and downloading have been disabled.
+                  Attached Inspection Reference Document
                 </DialogDescription>
+              </div>
+              <div className="flex items-center gap-2 mr-6">
+                <a
+                  href={previewPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/20 text-blue-400 hover:bg-blue-600 hover:text-white border border-blue-500/30 rounded-xl text-xs font-bold transition-all"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open in New Tab
+                </a>
+                <a
+                  href={previewPdfUrl}
+                  download="inspection-reference.pdf"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700 rounded-xl text-xs font-bold transition-all"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download
+                </a>
               </div>
             </DialogHeader>
             <div className="flex-1 min-h-0 bg-slate-950 overflow-hidden relative">

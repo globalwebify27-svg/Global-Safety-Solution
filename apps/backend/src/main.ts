@@ -52,6 +52,11 @@ async function bootstrap() {
   // Serve static assets
   app.useStaticAssets(join(process.cwd(), 'public'), {
     prefix: '/public',
+    setHeaders: (res: any) => {
+      res.set('Access-Control-Allow-Origin', '*');
+      res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+      res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    },
   });
 
   // Serve static assets from external persistent_uploads folder (outside git root)
@@ -120,6 +125,11 @@ async function bootstrap() {
 
   app.useStaticAssets(persistentUploadsDir, {
     prefix: '/public/uploads',
+    setHeaders: (res: any) => {
+      res.set('Access-Control-Allow-Origin', '*');
+      res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+      res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    },
   });
 
   // Enable Global Validation Pipe
