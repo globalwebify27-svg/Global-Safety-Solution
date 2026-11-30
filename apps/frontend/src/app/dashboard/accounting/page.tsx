@@ -197,7 +197,27 @@ export default function AccountingPage() {
     try {
       const [accRes, vRes] = await Promise.all([fetch(`${API_BASE_URL}/accounting/accounts`, { headers: { Authorization: `Bearer ${token}` } }), fetch(`${API_BASE_URL}/accounting/vouchers`, { headers: { Authorization: `Bearer ${token}` } })]);
       const accData = await accRes.json(); const vData = await vRes.json();
-      if (Array.isArray(accData)) setAccounts(accData); if (Array.isArray(vData)) setVouchers(vData);
+      if (Array.isArray(accData)) setAccounts(accData);
+      if (Array.isArray(vData)) {
+        setVouchers(vData);
+        if (vData.length > 0) {
+          const hasVouchersInCurrentMonth = vData.some((v: any) => {
+            const d = new Date(v.transaction_date);
+            return d.getFullYear() === reportFilter.year && d.getMonth() === reportFilter.month;
+          });
+          if (!hasVouchersInCurrentMonth) {
+            const latest = vData.reduce((prev: any, curr: any) =>
+              new Date(curr.transaction_date) > new Date(prev.transaction_date) ? curr : prev
+            , vData[0]);
+            if (latest && latest.transaction_date) {
+              const d = new Date(latest.transaction_date);
+              if (!isNaN(d.getTime())) {
+                setReportFilter(prev => ({ ...prev, year: d.getFullYear(), month: d.getMonth() }));
+              }
+            }
+          }
+        }
+      }
     } catch { toast.error("Failed to load ledger data."); } finally { setLoading(false); }
   };
 
@@ -237,7 +257,14 @@ export default function AccountingPage() {
   }, [token, drillStart, drillEnd]);
 
   useEffect(() => { fetchAccountsAndVouchers(); }, [token]);
-  useEffect(() => { if (activeTab === "reports") { fetchReport(); } if (activeTab === "reports" || activeTab === "accounts") { fetchCashFlow(); } }, [activeTab, reportFilter]);
+  useEffect(() => { 
+    if (activeTab === "reports" || activeTab === "trialbalance") { 
+      fetchReport(); 
+    } 
+    if (activeTab === "reports" || activeTab === "accounts") { 
+      fetchCashFlow(); 
+    } 
+  }, [activeTab, reportFilter]);
   useEffect(() => { if (activeTab === "audit") fetchAuditLog(); }, [activeTab]);
   useEffect(() => { if (drillAccount) fetchAccountLedger(drillAccount); }, [drillAccount, drillStart, drillEnd]);
 
@@ -457,7 +484,14 @@ export default function AccountingPage() {
       setTallyFile(null);
       setTallyPreview(null);
       fetchAccountsAndVouchers();
-      if (activeTab === "reports") {
+      if (data.suggestedYear && data.suggestedMonth !== undefined) {
+        setReportFilter(prev => ({
+          ...prev,
+          year: data.suggestedYear,
+          month: data.suggestedMonth,
+        }));
+      }
+      if (activeTab === "reports" || activeTab === "trialbalance") {
         fetchReport();
       }
     } catch (err: any) {

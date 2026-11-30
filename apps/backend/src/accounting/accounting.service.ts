@@ -913,10 +913,35 @@ export class AccountingService {
           },
         }).catch(() => {});
 
+        // Calculate primary year and month from imported vouchers
+        const monthCounts: Record<string, number> = {};
+        for (const v of data.vouchers) {
+          if (v.date) {
+            const d = new Date(v.date);
+            if (!isNaN(d.getTime())) {
+              const ym = `${d.getFullYear()}-${d.getMonth()}`;
+              monthCounts[ym] = (monthCounts[ym] || 0) + 1;
+            }
+          }
+        }
+        let topYm = '';
+        let maxCount = 0;
+        for (const [ym, count] of Object.entries(monthCounts)) {
+          if (count > maxCount) {
+            maxCount = count;
+            topYm = ym;
+          }
+        }
+        const [suggestedYear, suggestedMonth] = topYm
+          ? topYm.split('-').map(Number)
+          : [new Date().getFullYear(), new Date().getMonth()];
+
         return {
           success: true,
           importedVouchersCount: data.vouchers.length,
           importedEntriesCount,
+          suggestedYear,
+          suggestedMonth,
           message: `Successfully imported ${data.vouchers.length} vouchers (${importedEntriesCount} ledger entries) into Accounting Hub.`,
         };
       }, {
