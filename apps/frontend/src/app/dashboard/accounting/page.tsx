@@ -10,7 +10,8 @@ import {
   Plus, Calculator, ArrowUpRight, ArrowDownLeft, Search,
   Download, TrendingUp, DollarSign, ShieldAlert, ChevronDown,
   ChevronRight, Pencil, X, Activity, Scale, Waves, User,
-  FileSpreadsheet, Banknote, History, AlertTriangle, Trash2
+  FileSpreadsheet, Banknote, History, AlertTriangle, Trash2,
+  Upload, FileUp, CheckCircle2, Loader2, RefreshCw
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
@@ -47,6 +48,14 @@ export default function AccountingPage() {
   const [openVoucherDialog, setOpenVoucherDialog] = useState(false);
   const [openAccountDialog, setOpenAccountDialog] = useState(false);
   const [openTransactionDialog, setOpenTransactionDialog] = useState(false);
+
+  // States for Tally XML Import
+  const [openTallyDialog, setOpenTallyDialog] = useState(false);
+  const [tallyFile, setTallyFile] = useState<File | null>(null);
+  const [tallyPreview, setTallyPreview] = useState<any | null>(null);
+  const [tallyLoading, setTallyLoading] = useState(false);
+  const [tallyImporting, setTallyImporting] = useState(false);
+  const [tallyFilterType, setTallyFilterType] = useState<string>("ALL");
 
   // States for Entry Correction & Mandatory Audit Trail
   const [correctVoucher, setCorrectVoucher] = useState<Voucher | null>(null);
@@ -381,6 +390,81 @@ export default function AccountingPage() {
       if (res.ok) { toast.success(`Opening balance for ${editOBAccount.name} updated!`); setEditOBAccount(null); setEditOBAmount(""); fetchAccountsAndVouchers(); }
       else { const err = await res.json(); toast.error(err.message || "Failed."); }
     } catch { toast.error("Network error."); } finally { setEditOBLoading(false); }
+  };
+
+  const handleTallyFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTallyFile(file);
+    setTallyLoading(true);
+    setTallyPreview(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch(`${API_BASE_URL}/accounting/tally/preview`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || "Failed to preview Tally XML");
+      }
+
+      setTallyPreview(data);
+      toast.success(`Parsed ${data.totalVouchers} vouchers successfully!`);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to read Tally XML file");
+      setTallyFile(null);
+    } finally {
+      setTallyLoading(false);
+    }
+  };
+
+  const handleCommitTallyImport = async () => {
+    if (!tallyPreview || !tallyPreview.vouchers || tallyPreview.vouchers.length === 0) {
+      toast.error("No vouchers to import");
+      return;
+    }
+
+    setTallyImporting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/accounting/tally/commit`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          vouchers: tallyPreview.vouchers,
+          createMissingAccounts: true,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        console.error("Tally commit failed with status", res.status, data);
+        throw new Error(data.message || data.error || "Import failed");
+      }
+
+      toast.success(data.message || "Tally vouchers successfully imported!");
+      setOpenTallyDialog(false);
+      setTallyFile(null);
+      setTallyPreview(null);
+      fetchAccountsAndVouchers();
+      if (activeTab === "reports") {
+        fetchReport();
+      }
+    } catch (err: any) {
+      toast.error(err.message || "Failed to commit Tally vouchers");
+    } finally {
+      setTallyImporting(false);
+    }
   };
 
   const downloadExcelReport = async () => {
@@ -794,6 +878,213 @@ export default function AccountingPage() {
               </form>
             </DialogContent>
           </Dialog>
+
+          {/* Tally XML Import Button & Modal */}
+          <Dialog open={openTallyDialog} onOpenChange={setOpenTallyDialog}>
+            <DialogTrigger asChild>
+              <Button variant="outline" className="border-indigo-500/30 text-indigo-500 hover:bg-indigo-500/10 rounded-xl h-10 sm:h-11 font-bold px-4 sm:px-5 w-full sm:w-auto shadow-sm">
+                <Upload className="w-4 h-4 mr-2 shrink-0" /> Import Tally XML
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="bg-card border-border text-foreground rounded-2xl max-w-5xl p-4 sm:p-6 w-[95vw] max-h-[90vh] flex flex-col overflow-hidden">
+              <DialogHeader className="shrink-0 pb-2 border-b border-border">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2">
+                      <FileSpreadsheet className="w-5 h-5 text-indigo-500" /> Tally XML Import (Day Book Register)
+                    </DialogTitle>
+                    <DialogDescription className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+                      Extracts essential Day Book fields (Date, Voucher Type, Number, Ledger, Amount Dr/Cr, Narration) directly into Accounting Hub.
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
+                {!tallyPreview ? (
+                  <div className="border-2 border-dashed border-border/80 hover:border-indigo-500/50 rounded-2xl p-8 sm:p-12 text-center transition-colors bg-accent/5 flex flex-col items-center justify-center gap-3">
+                    {tallyLoading ? (
+                      <div className="py-6 flex flex-col items-center gap-3">
+                        <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
+                        <p className="text-sm font-semibold text-foreground">Sanitizing XML & Verifying Double-Entry Balance...</p>
+                        <p className="text-xs text-muted-foreground">Extracting accounting allocations and ledger entries</p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 text-indigo-500 flex items-center justify-center shadow-inner">
+                          <FileUp className="w-7 h-7" />
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-sm sm:text-base font-bold text-foreground">Upload Tally Export XML</p>
+                          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                            Select your exported <code className="text-indigo-400 font-mono">GSC_2526_Transactions.xml</code> or any Tally XML file. All non-standard characters (&#4;, \x05) are scrubbed automatically.
+                          </p>
+                        </div>
+                        <label className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs sm:text-sm cursor-pointer shadow-lg shadow-indigo-500/20 transition-all">
+                          <Upload className="w-4 h-4" /> Browse File (.xml)
+                          <input type="file" accept=".xml,text/xml" className="hidden" onChange={handleTallyFileChange} />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Summary KPI Badges */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                      <div className="bg-accent/10 border border-border/60 rounded-xl p-3">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Company</span>
+                        <p className="text-xs sm:text-sm font-bold text-foreground truncate mt-0.5" title={tallyPreview.companyName}>
+                          {tallyPreview.companyName}
+                        </p>
+                      </div>
+                      <div className="bg-accent/10 border border-border/60 rounded-xl p-3">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Vouchers</span>
+                        <p className="text-xs sm:text-sm font-bold text-foreground mt-0.5">
+                          {tallyPreview.totalVouchers} Vouchers
+                        </p>
+                      </div>
+                      <div className="bg-accent/10 border border-border/60 rounded-xl p-3">
+                        <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Total Debits / Credits</span>
+                        <p className="text-xs sm:text-sm font-bold text-foreground mt-0.5">
+                          ₹{Number(tallyPreview.totalDebit || 0).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className={cn(
+                        "border rounded-xl p-3 flex flex-col justify-center",
+                        tallyPreview.isAllBalanced 
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-500" 
+                          : "bg-amber-500/10 border-amber-500/30 text-amber-500"
+                      )}>
+                        <div className="flex items-center gap-1.5 font-bold text-xs">
+                          {tallyPreview.isAllBalanced ? (
+                            <>
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                              <span>100% Balanced</span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                              <span>Discrepancy</span>
+                            </>
+                          )}
+                        </div>
+                        <span className="text-[10px] opacity-80 mt-0.5">
+                          {tallyPreview.isAllBalanced ? "Dr. ₹" + tallyPreview.totalDebit + " = Cr. ₹" + tallyPreview.totalCredit : "Review required"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Filter and Table Header */}
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-foreground">Day Book Preview:</span>
+                        <span className="text-xs text-muted-foreground">({(tallyPreview.dayBookRows || []).length} Ledger Rows)</span>
+                      </div>
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <select 
+                          value={tallyFilterType} 
+                          onChange={(e) => setTallyFilterType(e.target.value)}
+                          className="h-8 px-2.5 rounded-lg border border-border bg-background text-foreground text-xs font-medium"
+                        >
+                          <option value="ALL">All Voucher Types</option>
+                          {Array.from(new Set((tallyPreview.dayBookRows || []).map((r: any) => r.voucherType))).map((vt: any) => (
+                            <option key={vt} value={vt}>{vt}</option>
+                          ))}
+                        </select>
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          onClick={() => { setTallyPreview(null); setTallyFile(null); }}
+                          className="h-8 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          Change File
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* Flat Day Book Register Table (Matching User Excel Image) */}
+                    <div className="border border-border/80 rounded-xl overflow-hidden bg-background max-h-[340px] overflow-y-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-muted/50 sticky top-0 border-b border-border z-10 font-bold text-muted-foreground text-[11px] uppercase tracking-wider">
+                          <tr>
+                            <th className="py-2.5 px-3">Voucher Date</th>
+                            <th className="py-2.5 px-3">Voucher Type</th>
+                            <th className="py-2.5 px-3">Voucher No</th>
+                            <th className="py-2.5 px-3">Ledger Name</th>
+                            <th className="py-2.5 px-3 text-right">Ledger Amount</th>
+                            <th className="py-2.5 px-3 text-center">Dr / Cr</th>
+                            <th className="py-2.5 px-3">Narration / Reference</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/40 font-mono text-xs">
+                          {(tallyPreview.dayBookRows || [])
+                            .filter((r: any) => tallyFilterType === "ALL" || r.voucherType === tallyFilterType)
+                            .map((row: any, idx: number) => (
+                              <tr key={idx} className="hover:bg-accent/5 transition-colors font-sans">
+                                <td className="py-2 px-3 whitespace-nowrap text-muted-foreground">{row.date}</td>
+                                <td className="py-2 px-3 whitespace-nowrap">
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-500/10 text-indigo-500">
+                                    {row.voucherType}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 whitespace-nowrap font-semibold text-foreground">{row.voucherNumber}</td>
+                                <td className="py-2 px-3 font-medium text-foreground max-w-[200px] truncate" title={row.ledgerName}>
+                                  {row.ledgerName}
+                                  {row.stockItem && <span className="block text-[10px] text-muted-foreground truncate font-normal">↳ {row.stockItem}</span>}
+                                </td>
+                                <td className="py-2 px-3 text-right font-bold tabular-nums">
+                                  ₹{Number(row.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </td>
+                                <td className="py-2 px-3 text-center">
+                                  <span className={cn(
+                                    "px-1.5 py-0.5 rounded text-[10px] font-bold",
+                                    row.drCr === "Dr" ? "bg-blue-500/10 text-blue-500" : "bg-emerald-500/10 text-emerald-500"
+                                  )}>
+                                    {row.drCr}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-muted-foreground text-[11px] max-w-[220px] truncate" title={row.narration || row.reference || ""}>
+                                  {row.narration || row.reference || "-"}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter className="shrink-0 pt-3 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-2">
+                <Button 
+                  variant="outline" 
+                  onClick={() => setOpenTallyDialog(false)}
+                  className="rounded-xl h-9 text-xs sm:text-sm w-full sm:w-auto"
+                >
+                  Cancel
+                </Button>
+                {tallyPreview && (
+                  <Button 
+                    onClick={handleCommitTallyImport}
+                    disabled={tallyImporting || !tallyPreview.isAllBalanced}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl h-9 sm:h-10 text-xs sm:text-sm px-5 w-full sm:w-auto shadow-lg shadow-indigo-500/20"
+                  >
+                    {tallyImporting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                        Posting to Accounting Hub...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 mr-2" />
+                        Save {tallyPreview.totalVouchers} Vouchers to Hub
+                      </>
+                    )}
+                  </Button>
+                )}
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
         </div>
       </div>
 
@@ -841,18 +1132,45 @@ export default function AccountingPage() {
                     {filteredVouchers.length === 0 ? (<tr><td colSpan={8} className="py-10 text-center text-muted-foreground italic">No vouchers found.</td></tr>) : filteredVouchers.map(v => (
                       <tr key={v.id} className="hover:bg-accent/5 transition-colors">
                         <td className="py-4 px-6 font-bold text-indigo-500">
-                          <div>{v.voucher_no}</div>
-                          {v.is_corrected && (
-                            <span className="inline-block text-[10px] font-extrabold bg-amber-500/10 text-amber-500 border border-amber-500/20 px-2 py-0.5 rounded-md mt-1">
-                              Corrected
-                            </span>
-                          )}
+                          <div className="flex flex-col gap-1 items-start">
+                            <span>{v.voucher_no}</span>
+                            {(() => {
+                              const vTypeMatch = v.description?.match(/^\[([A-Z\s_-]+)\]/);
+                              const vType = vTypeMatch ? vTypeMatch[1] : (v.voucher_no?.startsWith("JV") ? "JOURNAL" : null);
+                              if (!vType) return null;
+                              const isSale = vType.includes("SALE");
+                              const isPur = vType.includes("PURCHASE");
+                              const isRec = vType.includes("RECEIPT");
+                              const isPay = vType.includes("PAYMENT");
+                              const isCN = vType.includes("CREDIT");
+                              return (
+                                <span className={cn(
+                                  "inline-block text-[10px] font-extrabold px-1.5 py-0.5 rounded border tracking-wide uppercase",
+                                  isSale ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/20" :
+                                  isPur ? "bg-blue-500/10 text-blue-500 border-blue-500/20" :
+                                  isRec ? "bg-indigo-500/10 text-indigo-400 border-indigo-500/20" :
+                                  isPay ? "bg-amber-500/10 text-amber-500 border-amber-500/20" :
+                                  isCN ? "bg-rose-500/10 text-rose-500 border-rose-500/20" :
+                                  "bg-muted/40 text-muted-foreground border-border"
+                                )}>
+                                  {vType}
+                                </span>
+                              );
+                            })()}
+                            {v.is_corrected && (
+                              <span className="inline-block text-[10px] font-extrabold bg-amber-500/10 text-amber-500 border border-amber-500/20 px-2 py-0.5 rounded-md">
+                                Corrected
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-4 px-6 text-muted-foreground">{new Date(v.transaction_date).toLocaleDateString()}</td>
                         <td className="py-4 px-6 font-medium space-y-1"><div className="flex items-center gap-1.5 text-emerald-500"><ArrowUpRight className="w-3.5 h-3.5" />{v.debit_account?.name || ""} ({v.debit_account?.code || ""})</div><div className="flex items-center gap-1.5 text-rose-500 pl-4"><ArrowDownLeft className="w-3.5 h-3.5" />{v.credit_account?.name || ""} ({v.credit_account?.code || ""})</div></td>
                         <td className="py-4 px-6 text-right font-bold text-emerald-500">₹{Number(v.amount).toLocaleString()}</td>
                         <td className="py-4 px-6 text-right font-bold text-rose-500">₹{Number(v.amount).toLocaleString()}</td>
-                        <td className="py-4 px-6 text-muted-foreground max-w-xs truncate cursor-help" title={v.description}>{v.description}</td>
+                        <td className="py-4 px-6 text-muted-foreground max-w-xs truncate cursor-help" title={v.description}>
+                          {v.description?.replace(/^\[[A-Z\s_-]+\]\s*/, "") || v.description}
+                        </td>
                         <td className="py-4 px-6">
                           <div className="flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-indigo-400" />

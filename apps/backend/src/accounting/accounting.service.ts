@@ -1,5 +1,6 @@
 import { Injectable, BadRequestException, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
+import { TallyXmlParser } from "./tally-parser.util";
 
 export function getAccountClassification(code: string, type: string, name: string): string {
   const codeNum = parseInt(code, 10);
@@ -647,5 +648,285 @@ export class AccountingService {
     }).catch(() => {});
 
     return { success: true, message: `Account "${account.name}" (${account.code}) deleted successfully.` };
+  }
+
+  async previewTallyXml(xmlContent: string) {
+    if (!xmlContent || typeof xmlContent !== "string") {
+      throw new BadRequestException("No XML content provided");
+    }
+    const parsed = TallyXmlParser.parse(xmlContent);
+    if (!parsed || parsed.totalVouchers === 0) {
+      throw new BadRequestException("No valid vouchers found in Tally XML");
+    }
+
+    // Check existing accounts in database
+    const accounts = await this.prisma.account.findMany();
+    const accountMap = new Map<string, any>();
+    accounts.forEach(a => {
+      accountMap.set(a.name.toLowerCase().trim(), a);
+      accountMap.set(a.code.toLowerCase().trim(), a);
+    });
+
+    const ledgersStatus = parsed.uniqueLedgers.map(lname => {
+      const match = accountMap.get(lname.toLowerCase().trim());
+      let suggestedType = "ASSET";
+      const lLower = lname.toLowerCase();
+      if (lLower.includes("bank") || lLower.includes("cash")) suggestedType = "ASSET";
+      else if (lLower.includes("gst") || lLower.includes("tax") || lLower.includes("vat") || lLower.includes("payable") || lLower.includes("payble")) suggestedType = "LIABILITY";
+      else if (lLower.includes("fee") || lLower.includes("sales") || lLower.includes("revenue") || lLower.includes("income")) suggestedType = "REVENUE";
+      else if (lLower.includes("exp") || lLower.includes("consumable") || lLower.includes("tools") || lLower.includes("advertisement") || lLower.includes("round off")) suggestedType = "EXPENSE";
+
+      return {
+        ledgerName: lname,
+        exists: !!match,
+        account: match ? { id: match.id, name: match.name, code: match.code, type: match.type } : null,
+        suggestedType,
+      };
+    });
+
+    return {
+      ...parsed,
+      ledgersStatus,
+    };
+  }
+
+  async commitTallyXml(data: { vouchers: any[]; createMissingAccounts?: boolean }, createdBy: string) {
+    if (!data.vouchers || !Array.isArray(data.vouchers) || data.vouchers.length === 0) {
+      throw new BadRequestException("No vouchers provided for import");
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        // 1. Pre-fetch all current accounts and build case-insensitive lookup
+        const currentAccounts = await tx.account.findMany();
+        const accountMap = new Map<string, any>();
+        currentAccounts.forEach(a => {
+          if (a.name) accountMap.set(a.name.toLowerCase().trim(), a);
+          if (a.code) accountMap.set(a.code.toLowerCase().trim(), a);
+        });
+
+        // Helper to resolve or auto-create account
+        const getOrCreateAccount = async (name: string, defaultType: string = "ASSET") => {
+          const cleanName = (name || "Unknown Account").trim().slice(0, 250);
+          const key = cleanName.toLowerCase();
+          if (accountMap.has(key)) return accountMap.get(key);
+
+          // Check if exists in DB directly
+          const existingInDb = await tx.account.findFirst({
+            where: {
+              OR: [
+                { name: cleanName },
+                { code: cleanName }
+              ]
+            }
+          });
+          if (existingInDb) {
+            accountMap.set(key, existingInDb);
+            return existingInDb;
+          }
+
+          let type = defaultType;
+          const lLower = cleanName.toLowerCase();
+          if (lLower.includes("bank") || lLower.includes("cash")) type = "ASSET";
+          else if (lLower.includes("gst") || lLower.includes("tax") || lLower.includes("vat") || lLower.includes("payable") || lLower.includes("payble") || lLower.includes("tds")) type = "LIABILITY";
+          else if (lLower.includes("fee") || lLower.includes("sales") || lLower.includes("revenue") || lLower.includes("income")) type = "REVENUE";
+          else if (lLower.includes("exp") || lLower.includes("consumable") || lLower.includes("tools") || lLower.includes("advertisement") || lLower.includes("round off") || lLower.includes("int on tds")) type = "EXPENSE";
+
+          const sanitizedPrefix = cleanName.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+          const codePrefix = "TL-" + (sanitizedPrefix || "ACC");
+          let finalCode = codePrefix;
+          let counter = 1;
+          while (accountMap.has(finalCode.toLowerCase()) || await tx.account.findUnique({ where: { code: finalCode } })) {
+            finalCode = `${codePrefix}${counter++}`;
+          }
+
+          let newAcc;
+          try {
+            newAcc = await tx.account.create({
+              data: {
+                name: cleanName,
+                code: finalCode,
+                type,
+                balance: 0.00,
+              },
+            });
+          } catch (createErr: any) {
+            // If already exists due to case-insensitivity or collation, reuse existing
+            const fallback = await tx.account.findFirst({
+              where: {
+                OR: [
+                  { name: cleanName },
+                  { code: finalCode },
+                ],
+              },
+            });
+            if (fallback) {
+              newAcc = fallback;
+            } else {
+              throw createErr;
+            }
+          }
+
+          accountMap.set(key, newAcc);
+          accountMap.set(finalCode.toLowerCase(), newAcc);
+          accountMap.set(newAcc.name.toLowerCase().trim(), newAcc);
+          return newAcc;
+        };
+
+        // 2. Pre-fetch existing voucher numbers to guarantee zero unique collision
+        const existingEntries = await tx.ledgerEntry.findMany({
+          select: { voucher_no: true },
+        });
+        const existingVoucherNos = new Set(existingEntries.map(e => e.voucher_no));
+
+        // 3. Track balance deltas in-memory to reduce DB round-trips from thousands to dozens
+        const balanceDeltas = new Map<string, number>();
+        let importedEntriesCount = 0;
+
+        for (let i = 0; i < data.vouchers.length; i++) {
+          const v = data.vouchers[i];
+          
+          let vDate = new Date();
+          if (v.date) {
+            const parsedD = new Date(v.date);
+            if (!isNaN(parsedD.getTime())) vDate = parsedD;
+          }
+
+          const baseVNum = v.voucherNumber ? String(v.voucherNumber).trim() : `TL-${i + 1}`;
+          const entries = v.entries || [];
+          if (entries.length < 2) continue;
+
+          // Filter out zero or NaN amount entries
+          const validEntries = entries.filter((e: any) => {
+            const amt = Number(e.amount);
+            return !isNaN(amt) && amt > 0 && e.ledgerName;
+          });
+          if (validEntries.length < 2) continue;
+
+          const debits = validEntries.filter((e: any) => e.isDebit || e.drCr === "Dr");
+          const credits = validEntries.filter((e: any) => !e.isDebit && e.drCr !== "Dr");
+
+          // Skip if missing one side of double-entry
+          if (debits.length === 0 || credits.length === 0) continue;
+
+          // Helper to post single binary entry
+          const postBinaryEntry = async (debitLedgerName: string, creditLedgerName: string, amt: number, suffix: string = "") => {
+            const roundedAmt = Math.round(Number(amt) * 100) / 100;
+            if (isNaN(roundedAmt) || roundedAmt <= 0) return;
+
+            const debitAcc = await getOrCreateAccount(debitLedgerName, "ASSET");
+            const creditAcc = await getOrCreateAccount(creditLedgerName, "LIABILITY");
+
+            const safePrefix = (v.voucherType || "VCH").replace(/[^a-zA-Z0-9_-]/g, "").toUpperCase().slice(0, 20);
+            const safeVNum = String(baseVNum).replace(/[^a-zA-Z0-9_/-]/g, "").slice(0, 40);
+            const safeSuffix = suffix ? `-${suffix}` : "";
+            let safeBase = `${safePrefix}-${safeVNum}${safeSuffix}`.slice(0, 80);
+            let voucherNo = safeBase;
+            let attempt = 1;
+            while (existingVoucherNos.has(voucherNo)) {
+              voucherNo = `${safeBase}-${attempt++}`;
+            }
+            existingVoucherNos.add(voucherNo);
+
+            const vTypeTag = (v.voucherType || "JOURNAL").toUpperCase();
+            const cleanNarration = v.narration ? v.narration.trim() : `Auto-generated: ${v.voucherType || 'Transaction'} between ${debitLedgerName} and ${creditLedgerName}`;
+            const desc = `[${vTypeTag}] ${cleanNarration}`.slice(0, 5000);
+
+            await tx.ledgerEntry.create({
+              data: {
+                voucher_no: voucherNo,
+                description: desc,
+                amount: roundedAmt,
+                transaction_date: vDate,
+                debit_account_id: debitAcc.id,
+                credit_account_id: creditAcc.id,
+                created_by: (createdBy || "Tally Import").slice(0, 255),
+              },
+            });
+
+            // Accumulate balance adjustments
+            const debitMult = (debitAcc.type === "ASSET" || debitAcc.type === "EXPENSE") ? 1 : -1;
+            const currentDebitDelta = balanceDeltas.get(debitAcc.id) || 0;
+            balanceDeltas.set(debitAcc.id, currentDebitDelta + (roundedAmt * debitMult));
+
+            const creditMult = (creditAcc.type === "ASSET" || creditAcc.type === "EXPENSE") ? -1 : 1;
+            const currentCreditDelta = balanceDeltas.get(creditAcc.id) || 0;
+            balanceDeltas.set(creditAcc.id, currentCreditDelta + (roundedAmt * creditMult));
+
+            importedEntriesCount++;
+          };
+
+          if (debits.length === 1 && credits.length === 1) {
+            await postBinaryEntry(debits[0].ledgerName, credits[0].ledgerName, debits[0].amount);
+          } else if (debits.length === 1 && credits.length > 1) {
+            for (let j = 0; j < credits.length; j++) {
+              await postBinaryEntry(debits[0].ledgerName, credits[j].ledgerName, credits[j].amount, `${j + 1}`);
+            }
+          } else if (credits.length === 1 && debits.length > 1) {
+            for (let j = 0; j < debits.length; j++) {
+              await postBinaryEntry(debits[j].ledgerName, credits[0].ledgerName, debits[j].amount, `${j + 1}`);
+            }
+          } else {
+            let dIdx = 0, cIdx = 0;
+            let dRem = debits[dIdx]?.amount || 0;
+            let cRem = credits[cIdx]?.amount || 0;
+            let subCount = 1;
+
+            while (dIdx < debits.length && cIdx < credits.length) {
+              const dAmt = Math.round(dRem * 100) / 100;
+              const cAmt = Math.round(cRem * 100) / 100;
+              const matchAmt = Math.round(Math.min(dAmt, cAmt) * 100) / 100;
+              if (matchAmt > 0) {
+                await postBinaryEntry(debits[dIdx].ledgerName, credits[cIdx].ledgerName, matchAmt, `${subCount++}`);
+                dRem = Math.round((dRem - matchAmt) * 100) / 100;
+                cRem = Math.round((cRem - matchAmt) * 100) / 100;
+              }
+              if (dRem <= 0.005) { dIdx++; dRem = debits[dIdx]?.amount || 0; }
+              if (cRem <= 0.005) { cIdx++; cRem = credits[cIdx]?.amount || 0; }
+            }
+          }
+        }
+
+        // 4. Batch update all affected account balances (ultra-fast!)
+        for (const [accId, delta] of balanceDeltas.entries()) {
+          const roundedDelta = Math.round(delta * 100) / 100;
+          if (Math.abs(roundedDelta) >= 0.01) {
+            await tx.account.update({
+              where: { id: accId },
+              data: { balance: { increment: roundedDelta } },
+            });
+          }
+        }
+
+        // 5. Record Audit Log (safe varchar 36 for user_id)
+        await tx.auditLog.create({
+          data: {
+            action: "TALLY_XML_IMPORT",
+            entity_type: "LEDGER_ENTRY",
+            entity_id: `BATCH-${Date.now()}`.slice(0, 36),
+            new_data: JSON.stringify({
+              vouchersCount: data.vouchers.length,
+              entriesCount: importedEntriesCount,
+              importedBy: createdBy,
+            }),
+            user_id: (createdBy || "System").slice(0, 36),
+          },
+        }).catch(() => {});
+
+        return {
+          success: true,
+          importedVouchersCount: data.vouchers.length,
+          importedEntriesCount,
+          message: `Successfully imported ${data.vouchers.length} vouchers (${importedEntriesCount} ledger entries) into Accounting Hub.`,
+        };
+      }, {
+        timeout: 120000, // 2 minutes timeout for large XML imports
+        maxWait: 20000,
+      });
+    } catch (err: any) {
+      console.error('[commitTallyXml Error]:', err);
+      const detail = err.meta?.target ? `Duplicate constraint on: ${JSON.stringify(err.meta.target)}` : (err.message || String(err));
+      throw new BadRequestException(`Import failed: ${detail}`);
+    }
   }
 }
