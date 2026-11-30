@@ -9,7 +9,7 @@ export class UsersService {
 
   async findByEmail(email: string): Promise<any | null> {
     if (!email || typeof email !== 'string' || !email.trim()) return null;
-    return this.prisma.user.findUnique({
+    const user = await this.prisma.user.findUnique({
       where: { email: email.trim() },
       include: {
         roles: {
@@ -25,19 +25,39 @@ export class UsersService {
         user_feature_overrides: true,
       },
     });
+    if (user) {
+      const custom_permissions = await this.getCustomPermissions(user.id);
+      return { ...user, custom_permissions };
+    }
+    return null;
   }
 
   async findById(id: string): Promise<any | null> {
     if (!id || typeof id !== 'string' || !id.trim()) return null;
-    return this.prisma.user.findUnique({
+    const user = await this.prisma.user.findUnique({
       where: { id: id.trim() },
       include: {
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+                feature_permissions: true,
+              },
+            },
+          },
+        },
         attendance: {
           take: 10,
           orderBy: { created_at: 'desc' },
         },
       },
     });
+    if (user) {
+      const custom_permissions = await this.getCustomPermissions(user.id);
+      return { ...user, custom_permissions };
+    }
+    return null;
   }
 
   async findAll() {
@@ -292,5 +312,76 @@ export class UsersService {
       where: { id: userId },
       data: { password_hash: newHash },
     });
+  }
+
+  async getCustomPermissions(userId: string): Promise<string[]> {
+    if (!userId) return [];
+    try {
+      const setting = await this.prisma.systemSetting.findUnique({
+        where: { key: `user_perms_${userId}` },
+      });
+      if (!setting || !setting.value) return [];
+      const parsed = JSON.parse(setting.value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err: any) {
+      console.warn(`[UsersService] Failed to load custom permissions for ${userId}:`, err?.message);
+      return [];
+    }
+  }
+
+  async setCustomPermissions(userId: string, permissions: string[]): Promise<string[]> {
+    if (!userId) return [];
+    const sanitized = Array.isArray(permissions) ? Array.from(new Set(permissions.filter(Boolean))) : [];
+    await this.prisma.systemSetting.upsert({
+      where: { key: `user_perms_${userId}` },
+      create: {
+        key: `user_perms_${userId}`,
+        value: JSON.stringify(sanitized),
+        category: 'USER_PERMISSIONS',
+        description: `Custom permissions override for user ${userId}`,
+      },
+      update: {
+        value: JSON.stringify(sanitized),
+      },
+    });
+    return sanitized;
+  }
+
+  async getAllUserPermissions(userId: string): Promise<{ rolePermissions: string[]; customPermissions: string[]; allPermissions: string[] }> {
+    if (!userId) return { rolePermissions: [], customPermissions: [], allPermissions: [] };
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const rolePerms = new Set<string>();
+    if (user?.roles) {
+      user.roles.forEach((ur: any) => {
+        if (ur.role?.permissions) {
+          ur.role.permissions.forEach((rp: any) => {
+            if (rp.permission?.name) rolePerms.add(rp.permission.name);
+          });
+        }
+      });
+    }
+
+    const customPerms = await this.getCustomPermissions(userId);
+    const allPerms = new Set<string>([...rolePerms, ...customPerms]);
+
+    return {
+      rolePermissions: Array.from(rolePerms),
+      customPermissions: customPerms,
+      allPermissions: Array.from(allPerms),
+    };
   }
 }

@@ -45,9 +45,10 @@ const PERMISSION_MAP: Record<string, string[]> = {
   'DELETE_ASSET': ['MANAGE_SYSTEM_SETTINGS'],
 
   // Documents
-  'READ_DOCUMENT': ['READ_DOCUMENT', 'VIEW_FIELD_TASKS', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS'],
-  'CREATE_DOCUMENT': ['CREATE_DOCUMENT', 'VIEW_FIELD_TASKS', 'MANAGE_INSPECTIONS', 'VIEW_INSPECTIONS'],
-  'DELETE_DOCUMENT': ['DELETE_DOCUMENT', 'MANAGE_INSPECTIONS'],
+  'READ_DOCUMENT': ['READ_DOCUMENT', 'VIEW_FIELD_TASKS', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_VAULT', 'VIEW_DOCUMENTS', 'MANAGE_DOCUMENTS'],
+  'CREATE_DOCUMENT': ['CREATE_DOCUMENT', 'VIEW_FIELD_TASKS', 'MANAGE_INSPECTIONS', 'VIEW_INSPECTIONS', 'MANAGE_DOCUMENTS', 'VIEW_VAULT'],
+  'UPDATE_DOCUMENT': ['UPDATE_DOCUMENT', 'MANAGE_DOCUMENTS', 'MANAGE_INSPECTIONS', 'VIEW_VAULT'],
+  'DELETE_DOCUMENT': ['DELETE_DOCUMENT', 'MANAGE_INSPECTIONS', 'MANAGE_DOCUMENTS'],
 
   // Settings
   'READ_SETTING': ['MANAGE_SYSTEM_SETTINGS'],
@@ -140,6 +141,18 @@ export class PermissionsGuard implements CanActivate {
           });
         }
       });
+    }
+
+    // Add individual worker custom permission overrides
+    if (Array.isArray(populatedUser.custom_permissions)) {
+      populatedUser.custom_permissions.forEach((p: string) => {
+        if (p) userPermissions.add(p);
+      });
+    } else if (populatedUser.id) {
+      const customPerms = await this.usersService.getCustomPermissions(populatedUser.id);
+      if (Array.isArray(customPerms)) {
+        customPerms.forEach((p: string) => userPermissions.add(p));
+      }
     }
 
     const checkPermission = (required: string) => {

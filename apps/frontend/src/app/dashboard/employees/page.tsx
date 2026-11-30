@@ -29,8 +29,15 @@ import {
   Award,
   Pencil,
   Trash2,
-  UserX
+  UserX,
+  ShieldCheck,
+  FolderLock,
+  ClipboardCheck,
+  Target,
+  Banknote,
+  Check
 } from "lucide-react";
+import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -59,6 +66,59 @@ interface Employee {
   esi_contribution_value?: any;
 }
 
+const PERMISSION_SECTIONS = [
+  {
+    title: "Compliance & Digital Vault",
+    description: "Allows this worker to access certificates, download, edit, or upload documents in the Digital Vault without changing role",
+    icon: FolderLock,
+    color: "from-blue-500/20 to-indigo-500/20 text-blue-600 dark:text-blue-400 border-blue-500/30",
+    permissions: [
+      { id: "READ_DOCUMENT", label: "View Digital Vault & Certificates", desc: "Access the Digital Vault page and preview certificates" },
+      { id: "UPDATE_DOCUMENT", label: "Edit Generated Certificates", desc: "Modify certificate details and reissue from Vault" },
+      { id: "CREATE_DOCUMENT", label: "Upload New Documents", desc: "Upload PDFs and clearance documents to Vault" },
+      { id: "DELETE_DOCUMENT", label: "Delete / Revoke Documents", desc: "Delete documents from client repositories" },
+    ]
+  },
+  {
+    title: "Operations & Inspections",
+    description: "Manage projects, work orders, and overall site inspections",
+    icon: ClipboardCheck,
+    color: "from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400 border-emerald-500/30",
+    permissions: [
+      { id: "VIEW_INSPECTIONS", label: "View Site Inspections", desc: "Browse all scheduled and completed client visits" },
+      { id: "MANAGE_INSPECTIONS", label: "Schedule & Manage Inspections", desc: "Schedule visits, assign staff, and issue certificates" },
+      { id: "VIEW_PROJECTS", label: "View Projects & Work Orders", desc: "Access Operations hub and project stages" },
+      { id: "MANAGE_PROJECTS", label: "Manage Projects", desc: "Create, stage, and advance projects" },
+      { id: "VIEW_FIELD_TASKS", label: "Field Tasks Board", desc: "View field task board assignments" },
+    ]
+  },
+  {
+    title: "Sales & Client Management",
+    description: "Create proposals, view leads, and manage client accounts",
+    icon: Target,
+    color: "from-amber-500/20 to-orange-500/20 text-amber-600 dark:text-amber-400 border-amber-500/30",
+    permissions: [
+      { id: "VIEW_QUOTATIONS", label: "View Quotations Hub", desc: "Access quote proposals and estimation ledger" },
+      { id: "MANAGE_QUOTATIONS", label: "Create & Issue Quotations", desc: "Draft quotes, generate PDFs, and send to clients" },
+      { id: "VIEW_CLIENTS", label: "View Client Directory", desc: "Access client details, contacts, and assets" },
+      { id: "MANAGE_CLIENTS", label: "Create & Edit Clients", desc: "Add new organizations and modify records" },
+      { id: "VIEW_LEADS", label: "View Sales Pipeline", desc: "Access pipeline stages and prospective leads" },
+      { id: "MANAGE_LEADS", label: "Manage Sales Leads", desc: "Create, advance, and convert leads" },
+    ]
+  },
+  {
+    title: "Finance & Billing",
+    description: "View financial reports and manage invoices",
+    icon: Banknote,
+    color: "from-purple-500/20 to-pink-500/20 text-purple-600 dark:text-purple-400 border-purple-500/30",
+    permissions: [
+      { id: "VIEW_INVOICES", label: "View Invoices & Billing", desc: "Access finance dashboard and payment tracking" },
+      { id: "MANAGE_INVOICES", label: "Create & Send Invoices", desc: "Generate invoices and dispatch to clients" },
+      { id: "MANAGE_PAYMENTS", label: "Record Payments", desc: "Log offline / NEFT payments and receipts" },
+    ]
+  },
+];
+
 export default function EmployeesPage() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
@@ -68,6 +128,11 @@ export default function EmployeesPage() {
   const [openBasicEditDialog, setOpenBasicEditDialog] = useState(false);
   const [profileTab, setProfileTab] = useState<"overview" | "history">("overview");
   const [openPromoteDialog, setOpenPromoteDialog] = useState(false);
+  const [openPermissionsDialog, setOpenPermissionsDialog] = useState(false);
+  const [selectedPermEmployee, setSelectedPermEmployee] = useState<Employee | null>(null);
+  const [customPerms, setCustomPerms] = useState<string[]>([]);
+  const [loadingPerms, setLoadingPerms] = useState(false);
+  const [savingPerms, setSavingPerms] = useState(false);
   const [promoteForm, setPromoteForm] = useState({
     amount: "",
     designation: "",
@@ -385,6 +450,69 @@ export default function EmployeesPage() {
       if (res.ok) fetchEmployees();
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  const openIndividualPermissions = async (emp: any) => {
+    setSelectedPermEmployee(emp);
+    setLoadingPerms(true);
+    setOpenPermissionsDialog(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/users/${emp.id}/custom-permissions`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCustomPerms(Array.isArray(data.permissions) ? data.permissions : []);
+      } else {
+        setCustomPerms([]);
+      }
+    } catch (e) {
+      setCustomPerms([]);
+    } finally {
+      setLoadingPerms(false);
+    }
+  };
+
+  const handleTogglePerm = (permId: string) => {
+    setCustomPerms(prev => 
+      prev.includes(permId) ? prev.filter(p => p !== permId) : [...prev, permId]
+    );
+  };
+
+  const handleToggleSection = (sectionPermIds: string[]) => {
+    const allSelected = sectionPermIds.every(id => customPerms.includes(id));
+    if (allSelected) {
+      setCustomPerms(prev => prev.filter(id => !sectionPermIds.includes(id)));
+    } else {
+      setCustomPerms(prev => Array.from(new Set([...prev, ...sectionPermIds])));
+    }
+  };
+
+  const handleSaveIndividualPermissions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !selectedPermEmployee) return;
+    setSavingPerms(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/users/${selectedPermEmployee.id}/custom-permissions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ permissions: customPerms })
+      });
+      if (res.ok) {
+        toast.success(`Access permissions updated successfully for ${selectedPermEmployee.name}`);
+        setOpenPermissionsDialog(false);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || "Failed to update custom permissions");
+      }
+    } catch (e) {
+      toast.error("Error saving permissions");
+    } finally {
+      setSavingPerms(false);
     }
   };
 
@@ -805,6 +933,9 @@ export default function EmployeesPage() {
                         <DropdownMenuItem onClick={() => openEdit(emp)} className="flex items-center gap-3 p-3 rounded-xl cursor-pointer focus:bg-blue-500/10 focus:text-blue-500 font-bold text-sm">
                           <ExternalLink className="w-4 h-4" /> Modify Credentials
                         </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => openIndividualPermissions(emp)} className="flex items-center gap-3 p-3 rounded-xl cursor-pointer focus:bg-indigo-500/10 focus:text-indigo-500 text-indigo-600 dark:text-indigo-400 font-bold text-sm">
+                          <ShieldCheck className="w-4 h-4" /> Section Permissions Override
+                        </DropdownMenuItem>
                         {emp.is_active && (
                           <DropdownMenuItem onClick={() => handleToggleOnHold(emp)} className={`flex items-center gap-3 p-3 rounded-xl cursor-pointer font-bold text-sm ${emp.is_on_hold ? 'text-emerald-600 focus:bg-emerald-500/10' : 'text-amber-600 focus:bg-amber-500/10'}`}>
                             {emp.is_on_hold ? <><CheckCircle2 className="w-4 h-4" /> Resume Duty</> : <><AlertCircle className="w-4 h-4" /> Put on Hold</>}
@@ -846,7 +977,17 @@ export default function EmployeesPage() {
                        </p>
                     </div>
                  </div>
-                 <div className="flex justify-center shrink-0 pb-1">
+                 <div className="flex items-center gap-3 justify-center shrink-0 pb-1">
+                     <Button
+                       type="button"
+                       onClick={() => {
+                         setOpenProfile(false);
+                         openIndividualPermissions(profileData);
+                       }}
+                       className="bg-indigo-600 hover:bg-indigo-500 text-white border-0 shadow-lg shadow-indigo-500/20 rounded-xl font-black text-[10px] uppercase tracking-widest px-6 h-11 transition-all active:scale-95 flex items-center gap-2"
+                     >
+                       <ShieldCheck className="w-4 h-4" /> Section Access
+                     </Button>
                      <Button 
                        onClick={() => {
                          setPromoteForm({
@@ -1351,6 +1492,135 @@ export default function EmployeesPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Individual Section Access & Permissions Dialog */}
+      <Dialog open={openPermissionsDialog} onOpenChange={setOpenPermissionsDialog}>
+        <DialogContent className="sm:max-w-[760px] bg-card border-border text-foreground rounded-3xl shadow-2xl p-0 overflow-hidden max-h-[90vh] flex flex-col">
+          <div className="p-6 border-b border-border bg-gradient-to-r from-indigo-500/10 via-blue-500/10 to-teal-500/10">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-600/30">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <DialogTitle className="text-xl font-black text-foreground">
+                  Individual Section Permissions Override
+                </DialogTitle>
+                <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+                  Grant special section and action access to <span className="font-bold text-foreground">{selectedPermEmployee?.name}</span> ({selectedPermEmployee?.designation || 'Staff'}) without changing the permissions of all other {selectedPermEmployee?.designation || 'workers'}.
+                </DialogDescription>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-6 overflow-y-auto space-y-6 flex-1">
+            {loadingPerms ? (
+              <div className="py-20 flex flex-col items-center justify-center gap-3">
+                <div className="w-8 h-8 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin" />
+                <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">Loading individual permissions...</p>
+              </div>
+            ) : (
+              PERMISSION_SECTIONS.map((sec, idx) => {
+                const SecIcon = sec.icon;
+                const secPermIds = sec.permissions.map(p => p.id);
+                const allSelected = secPermIds.every(id => customPerms.includes(id));
+
+                return (
+                  <div key={idx} className="border border-border rounded-2xl p-5 bg-background/50 hover:bg-background transition-all space-y-4">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex items-center gap-3">
+                        <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center border bg-gradient-to-br", sec.color)}>
+                          <SecIcon className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="text-sm font-bold text-foreground">{sec.title}</h4>
+                          <p className="text-xs text-muted-foreground mt-0.5">{sec.description}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSection(secPermIds)}
+                        className={cn(
+                          "text-[11px] font-bold px-3 py-1 rounded-lg border transition-all active:scale-95 shrink-0",
+                          allSelected 
+                            ? "bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-rose-500/20"
+                            : "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 hover:bg-indigo-500/20"
+                        )}
+                      >
+                        {allSelected ? "Revoke All in Section" : "Grant All in Section"}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                      {sec.permissions.map((p) => {
+                        const isGranted = customPerms.includes(p.id);
+                        return (
+                          <div
+                            key={p.id}
+                            onClick={() => handleTogglePerm(p.id)}
+                            className={cn(
+                              "p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 select-none",
+                              isGranted
+                                ? "bg-indigo-500/10 border-indigo-500/30 text-foreground"
+                                : "bg-muted/10 border-border/70 hover:border-border text-muted-foreground hover:bg-muted/20"
+                            )}
+                          >
+                            <div className={cn(
+                              "w-5 h-5 rounded-md border flex items-center justify-center mt-0.5 shrink-0 transition-colors",
+                              isGranted 
+                                ? "bg-indigo-600 border-indigo-600 text-white" 
+                                : "border-muted-foreground/30 bg-background"
+                            )}>
+                              {isGranted && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                            </div>
+                            <div className="space-y-0.5">
+                              <div className="text-xs font-bold leading-tight flex items-center gap-1.5">
+                                {p.label}
+                                {isGranted && (
+                                  <span className="text-[9px] font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.2 rounded">
+                                    Granted
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground leading-snug">
+                                {p.desc}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="p-5 border-t border-border bg-muted/20 flex items-center justify-between">
+            <div className="text-xs text-muted-foreground">
+              <span className="font-bold text-foreground">{customPerms.length}</span> individual permission override(s) active
+            </div>
+            <div className="flex items-center gap-3">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setOpenPermissionsDialog(false)}
+                className="rounded-xl font-bold text-xs"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={savingPerms || loadingPerms}
+                onClick={handleSaveIndividualPermissions}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-bold text-xs px-6 shadow-lg shadow-indigo-600/20 flex items-center gap-2"
+              >
+                {savingPerms && <div className="w-3.5 h-3.5 border-2 border-white/20 border-t-white rounded-full animate-spin" />}
+                Save Permissions
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

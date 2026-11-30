@@ -172,6 +172,13 @@ export default function DashboardLayout({
       });
     }
 
+    // Add individual worker custom permission overrides
+    if (Array.isArray((user as any)?.custom_permissions)) {
+      (user as any).custom_permissions.forEach((p: string) => {
+        if (p) userPermissions.add(p);
+      });
+    }
+
     const hasPermissionForItem = (item: any) => {
       if (effectiveRole === "SUPER_ADMIN") {
         return item.module !== "FIELD_TASKS";
@@ -202,7 +209,7 @@ export default function DashboardLayout({
         case "Compliance & Digital Vault":
         case "Digital Vault":
         case "Compliance":
-          return userPermissions.has("READ_DOCUMENT") || userPermissions.has("VIEW_COMPLIANCE") || effectiveRole === "CLIENT";
+          return userPermissions.has("READ_DOCUMENT") || userPermissions.has("VIEW_VAULT") || userPermissions.has("VIEW_DOCUMENTS") || userPermissions.has("VIEW_COMPLIANCE") || effectiveRole === "CLIENT";
         case "Inventory Ledger":
           return userPermissions.has("MANAGE_SYSTEM_SETTINGS") || userPermissions.has("VIEW_INSPECTIONS");
         case "Asset Registry":
@@ -217,7 +224,7 @@ export default function DashboardLayout({
     };
 
     const allowed = allowedModulesForRole[effectiveRole] || [];
-    const isPermissionsLoaded = Array.isArray(user?.roles);
+    const isPermissionsLoaded = Array.isArray(user?.roles) || (Array.isArray((user as any)?.custom_permissions) && (user as any).custom_permissions.length > 0);
 
     return navigation.filter(item => {
       if (item.module === "ALL") return true;
@@ -295,6 +302,29 @@ export default function DashboardLayout({
       .catch(e => console.error(e));
     }
   }, [hydrated, token, logout, router]);
+
+  // Keep individual worker custom permissions synced in real-time
+  useEffect(() => {
+    if (hydrated && token) {
+      fetch(`${API_BASE_URL}/users/me/permissions`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        if (data?.customPermissions && user) {
+          const currentCustom = JSON.stringify((user as any)?.custom_permissions || []);
+          const newCustom = JSON.stringify(data.customPermissions);
+          if (currentCustom !== newCustom) {
+            useAuthStore.getState().setAuth(token, {
+              ...user,
+              custom_permissions: data.customPermissions,
+            });
+          }
+        }
+      })
+      .catch(() => {});
+    }
+  }, [hydrated, token]);
 
   // Close mobile menu when navigating
   useEffect(() => {

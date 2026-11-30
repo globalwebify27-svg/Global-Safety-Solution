@@ -5,6 +5,7 @@ import {
   Patch,
   Param,
   Body,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { UsersService } from './users.service';
@@ -17,10 +18,36 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
+  @Get('me/permissions')
+  async getMyPermissions(@Req() req: any) {
+    const userId = req.user?.userId || req.user?.id || req.user?.sub;
+    return this.usersService.getAllUserPermissions(userId);
+  }
+
   @Get()
   @Permissions('READ_USER')
   findAll() {
     return this.usersService.findAll();
+  }
+
+  @Get(':id/custom-permissions')
+  @Permissions('MANAGE_STAFF', 'MANAGE_ROLES', 'UPDATE_USER')
+  async getUserCustomPermissions(@Param('id') id: string) {
+    const permissions = await this.usersService.getCustomPermissions(id);
+    return { permissions };
+  }
+
+  @Post(':id/custom-permissions')
+  @Permissions('MANAGE_STAFF', 'MANAGE_ROLES', 'UPDATE_USER')
+  async updateUserCustomPermissions(
+    @Param('id') id: string,
+    @Body() body: { permissions: string[] },
+  ) {
+    const permissions = await this.usersService.setCustomPermissions(
+      id,
+      body?.permissions || [],
+    );
+    return { success: true, permissions };
   }
 
   @Patch(':id')
