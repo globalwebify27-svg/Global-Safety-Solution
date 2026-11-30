@@ -228,7 +228,7 @@ describe('AccountingService - Automated Test Suite', () => {
       expect(prisma.ledgerEntry.create).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({
           amount: 5000,
-          description: 'Office supply expense',
+          description: expect.stringContaining('Office supply expense'),
           debit_account_id: 'acc-8',
           credit_account_id: 'acc-1',
         }),
@@ -249,7 +249,7 @@ describe('AccountingService - Automated Test Suite', () => {
       expect(prisma.ledgerEntry.create).toHaveBeenCalledWith(expect.objectContaining({
         data: expect.objectContaining({
           amount: 15000,
-          description: 'Customer advance received',
+          description: expect.stringContaining('Customer advance received'),
           debit_account_id: 'acc-1',
           credit_account_id: 'acc-6',
         }),

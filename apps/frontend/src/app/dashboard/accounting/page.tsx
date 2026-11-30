@@ -86,8 +86,16 @@ export default function AccountingPage() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [cashFlowData, setCashFlowData] = useState<any>(null);
   const [cashFlowLoading, setCashFlowLoading] = useState(false);
+  const [selectedVoucherType, setSelectedVoucherType] = useState<string>("ALL");
   const [transactionForm, setTransactionForm] = useState({ type: "EXPENSE" as "EXPENSE" | "REVENUE", category_id: "", bank_account_id: "", amount: "", description: "", transaction_date: new Date().toISOString().split("T")[0] });
-  const [voucherForm, setVoucherForm] = useState({ debit_code: "", credit_code: "", amount: "", description: "", transaction_date: new Date().toISOString().split("T")[0] });
+  const [voucherForm, setVoucherForm] = useState({ 
+    voucher_type: "JOURNAL" as "PAYMENT" | "RECEIPT" | "CONTRA" | "JOURNAL" | "SALES" | "PURCHASE", 
+    debit_code: "", 
+    credit_code: "", 
+    amount: "", 
+    description: "", 
+    transaction_date: new Date().toISOString().split("T")[0] 
+  });
   const [accountForm, setAccountForm] = useState({ name: "", code: "", type: "ASSET", parent_id: "", opening_balance: "" });
   const [reportFilter, setReportFilter] = useState({ period: "monthly" as "monthly" | "halfyearly" | "yearly", year: new Date().getFullYear(), month: new Date().getMonth() });
   const [reportData, setReportData] = useState<any>(null);
@@ -189,8 +197,60 @@ export default function AccountingPage() {
       eDate.setHours(23, 59, 59, 999);
       if (vDate > eDate) return false;
     }
+    if (selectedVoucherType !== "ALL") {
+      const descMatch = v.description?.match(/^\[([A-Z\s_-]+)\]/);
+      const vType = descMatch ? descMatch[1].toUpperCase() : (
+        v.voucher_no.startsWith("PMT") ? "PAYMENT" :
+        v.voucher_no.startsWith("RCT") ? "RECEIPT" :
+        v.voucher_no.startsWith("CNT") ? "CONTRA" :
+        v.voucher_no.startsWith("SLS") ? "SALE" :
+        v.voucher_no.startsWith("PUR") ? "PURCHASE" :
+        v.voucher_no.startsWith("CRN") ? "CREDIT" :
+        v.voucher_no.startsWith("DBN") ? "DEBIT" :
+        v.voucher_no.startsWith("JV") ? "JOURNAL" : ""
+      );
+      if (!vType.includes(selectedVoucherType)) {
+        return false;
+      }
+    }
     return true;
   });
+
+  const getFilteredDebitAccounts = () => {
+    if (voucherForm.voucher_type === "CONTRA" || voucherForm.voucher_type === "RECEIPT") {
+      return (accounts || []).filter(a => a.type === "ASSET" && (!a.parent_id || !(accounts || []).some(p => p.id === a.parent_id)));
+    }
+    return (accounts || []).filter(a => !a.parent_id || !(accounts || []).some(p => p.id === a.parent_id));
+  };
+
+  const getFilteredCreditAccounts = () => {
+    if (voucherForm.voucher_type === "CONTRA" || voucherForm.voucher_type === "PAYMENT") {
+      return (accounts || []).filter(a => a.type === "ASSET" && (!a.parent_id || !(accounts || []).some(p => p.id === a.parent_id)));
+    }
+    return (accounts || []).filter(a => !a.parent_id || !(accounts || []).some(p => p.id === a.parent_id));
+  };
+
+  const getDebitLabel = () => {
+    switch (voucherForm.voucher_type) {
+      case "PAYMENT": return "Paid To / Expense Head (Dr.)";
+      case "RECEIPT": return "Deposit Into Bank / Cash (Dr.)";
+      case "CONTRA": return "Deposit To Bank / Cash (Dr.)";
+      case "SALES": return "Debtor / Customer Account (Dr.)";
+      case "PURCHASE": return "Purchase / Expense Head (Dr.)";
+      default: return "Debit Account Head (Dr.)";
+    }
+  };
+
+  const getCreditLabel = () => {
+    switch (voucherForm.voucher_type) {
+      case "PAYMENT": return "Paid From Bank / Cash (Cr.)";
+      case "RECEIPT": return "Received From / Revenue Head (Cr.)";
+      case "CONTRA": return "Withdrawn From Bank / Cash (Cr.)";
+      case "SALES": return "Sales Revenue / Output Tax (Cr.)";
+      case "PURCHASE": return "Creditor / Supplier Account (Cr.)";
+      default: return "Credit Account Head (Cr.)";
+    }
+  };
 
   const fetchAccountsAndVouchers = async () => {
     if (!token) return; setLoading(true);
@@ -272,17 +332,57 @@ export default function AccountingPage() {
     if (!openVoucherDialog) {
       setDebitParentId("");
       setCreditParentId("");
-      setVoucherForm({ debit_code: "", credit_code: "", amount: "", description: "", transaction_date: new Date().toISOString().split("T")[0] });
+      setVoucherForm({ 
+        voucher_type: "JOURNAL",
+        debit_code: "", 
+        credit_code: "", 
+        amount: "", 
+        description: "", 
+        transaction_date: new Date().toISOString().split("T")[0] 
+      });
     }
   }, [openVoucherDialog]);
 
   const handleCreateVoucher = async (e: React.FormEvent) => {
-    e.preventDefault(); if (!token || !voucherForm.debit_code || !voucherForm.credit_code || !voucherForm.amount || !voucherForm.description) { toast.error("Fill all fields."); return; }
+    e.preventDefault(); 
+    if (!token || !voucherForm.debit_code || !voucherForm.credit_code || !voucherForm.amount || !voucherForm.description) { 
+      toast.error("Fill all fields."); 
+      return; 
+    }
     try {
-      const res = await fetch(`${API_BASE_URL}/accounting/vouchers`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ debit_code: voucherForm.debit_code, credit_code: voucherForm.credit_code, amount: parseFloat(voucherForm.amount), description: voucherForm.description, transaction_date: voucherForm.transaction_date }) });
-      if (res.ok) { toast.success("Voucher posted!"); setOpenVoucherDialog(false); setVoucherForm({ debit_code: "", credit_code: "", amount: "", description: "", transaction_date: new Date().toISOString().split("T")[0] }); setDebitParentId(""); setCreditParentId(""); fetchAccountsAndVouchers(); }
-      else { const err = await res.json(); toast.error(err.message || "Failed."); }
-    } catch { toast.error("Network error."); }
+      const res = await fetch(`${API_BASE_URL}/accounting/vouchers`, { 
+        method: "POST", 
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, 
+        body: JSON.stringify({ 
+          voucher_type: voucherForm.voucher_type,
+          debit_code: voucherForm.debit_code, 
+          credit_code: voucherForm.credit_code, 
+          amount: parseFloat(voucherForm.amount), 
+          description: voucherForm.description, 
+          transaction_date: voucherForm.transaction_date 
+        }) 
+      });
+      if (res.ok) { 
+        toast.success(`${voucherForm.voucher_type} Voucher posted!`); 
+        setOpenVoucherDialog(false); 
+        setVoucherForm({ 
+          voucher_type: "JOURNAL",
+          debit_code: "", 
+          credit_code: "", 
+          amount: "", 
+          description: "", 
+          transaction_date: new Date().toISOString().split("T")[0] 
+        }); 
+        setDebitParentId(""); 
+        setCreditParentId(""); 
+        fetchAccountsAndVouchers(); 
+      } else { 
+        const err = await res.json(); 
+        toast.error(err.message || "Failed."); 
+      }
+    } catch { 
+      toast.error("Network error."); 
+    }
   };
 
   const handleCorrectVoucher = async (e: React.FormEvent) => {
@@ -473,10 +573,11 @@ export default function AccountingPage() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         console.error("Tally commit failed with status", res.status, data);
-        throw new Error(data.message || data.error || "Import failed");
+        const errMsg = data.message || data.error || `Server error (${res.status}): Import failed`;
+        throw new Error(errMsg);
       }
 
       toast.success(data.message || "Tally vouchers successfully imported!");
@@ -777,6 +878,13 @@ export default function AccountingPage() {
                   <select value={accountForm.type} onChange={(e) => setAccountForm({ ...accountForm, type: e.target.value, parent_id: "" })} className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm">
                     <option value="ASSET">ASSET</option><option value="LIABILITY">LIABILITY</option><option value="EQUITY">EQUITY</option><option value="REVENUE">REVENUE</option><option value="EXPENSE">EXPENSE</option>
                   </select>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    {accountForm.type === "ASSET" && "💡 Liquid Bank/Cash assets are eligible for Contra, Payment, and Receipt vouchers."}
+                    {accountForm.type === "LIABILITY" && "💡 Used for Creditors, Supplier Payables, and GST/Tax duties."}
+                    {accountForm.type === "EXPENSE" && "💡 Used for Office, Operational, and Direct Expense Payment vouchers."}
+                    {accountForm.type === "REVENUE" && "💡 Used for Service and Product Sales Inflow / Receipt vouchers."}
+                    {accountForm.type === "EQUITY" && "💡 Used for Owner Capital infusion and Retained Earnings."}
+                  </p>
                 </div>
                 <div className="space-y-1"><Label className="text-xs sm:text-sm">Parent Account (Optional)</Label>
                   <select value={accountForm.parent_id} onChange={(e) => setAccountForm({ ...accountForm, parent_id: e.target.value })} className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm">
@@ -798,6 +906,13 @@ export default function AccountingPage() {
                   <select value={transactionForm.type} onChange={(e) => setTransactionForm({ ...transactionForm, type: e.target.value as any, category_id: "" })} className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm">
                     <option value="EXPENSE">Expense (Outflow / Payment)</option><option value="REVENUE">Revenue (Inflow / Receipt)</option>
                   </select>
+                  <p className="text-[11px] font-semibold mt-1">
+                    {transactionForm.type === "EXPENSE" ? (
+                      <span className="text-emerald-500">↳ Auto-generates Payment Voucher (PMT-YYYY-XXXX)</span>
+                    ) : (
+                      <span className="text-indigo-400">↳ Auto-generates Receipt Voucher (RCT-YYYY-XXXX)</span>
+                    )}
+                  </p>
                 </div>
                 <div className="space-y-1"><Label className="text-xs sm:text-sm">Category Account</Label>
                   <select value={transactionForm.category_id} onChange={(e) => setTransactionForm({ ...transactionForm, category_id: e.target.value })} className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm">
@@ -823,11 +938,39 @@ export default function AccountingPage() {
           <Dialog open={openVoucherDialog} onOpenChange={setOpenVoucherDialog}>
             <DialogTrigger asChild><Button className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl h-10 sm:h-11 font-bold px-4 sm:px-6 shadow-lg shadow-indigo-500/20 w-full sm:w-auto"><Plus className="w-4 h-4 mr-1.5 sm:mr-2 shrink-0" /> Post Voucher</Button></DialogTrigger>
             <DialogContent className="bg-card border-border text-foreground rounded-2xl max-w-lg p-4 sm:p-6 w-[95vw] sm:w-full">
-              <DialogHeader><DialogTitle className="text-lg sm:text-xl font-bold">New Journal Voucher (JV)</DialogTitle><DialogDescription className="text-xs sm:text-sm">Record a custom double-entry ledger voucher.</DialogDescription></DialogHeader>
+              <DialogHeader>
+                <DialogTitle className="text-lg sm:text-xl font-bold flex items-center gap-2">
+                  <span>New {voucherForm.voucher_type} Voucher</span>
+                  <span className="text-xs font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                    {voucherForm.voucher_type === "PAYMENT" ? "PMT-" : voucherForm.voucher_type === "RECEIPT" ? "RCT-" : voucherForm.voucher_type === "CONTRA" ? "CNT-" : voucherForm.voucher_type === "SALES" ? "SLS-" : voucherForm.voucher_type === "PURCHASE" ? "PUR-" : "JV-"}
+                  </span>
+                </DialogTitle>
+                <DialogDescription className="text-xs sm:text-sm">Record a custom double-entry ledger voucher with specialized classification.</DialogDescription>
+              </DialogHeader>
               <form onSubmit={handleCreateVoucher} className="space-y-3 sm:space-y-4 py-2 sm:py-4">
+                <div className="space-y-1">
+                  <Label className="text-xs sm:text-sm">Voucher Type</Label>
+                  <select 
+                    value={voucherForm.voucher_type} 
+                    onChange={(e) => {
+                      const newType = e.target.value as any;
+                      setVoucherForm({ ...voucherForm, voucher_type: newType, debit_code: "", credit_code: "" });
+                      setDebitParentId("");
+                      setCreditParentId("");
+                    }} 
+                    className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm font-semibold"
+                  >
+                    <option value="PAYMENT">Payment (Outflow / Expense / Supplier Payout - PMT)</option>
+                    <option value="RECEIPT">Receipt (Inflow / Customer Receipt / Income - RCT)</option>
+                    <option value="CONTRA">Contra (Cash &lt;-&gt; Bank / Bank Transfer - CNT)</option>
+                    <option value="JOURNAL">Journal (Adjustments / Depreciation / Accrual - JV)</option>
+                    <option value="SALES">Sales (Credit Sale / Invoicing - SLS)</option>
+                    <option value="PURCHASE">Purchase (Vendor Inward Bill - PUR)</option>
+                  </select>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                   <div className="space-y-1">
-                    <Label className="text-xs sm:text-sm">Debit Account (Dr.)</Label>
+                    <Label className="text-xs sm:text-sm">{getDebitLabel()}</Label>
                     <select
                       value={debitParentId}
                       onChange={(e) => {
@@ -844,7 +987,7 @@ export default function AccountingPage() {
                       className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm"
                     >
                       <option value="">Select Account Head</option>
-                      {(accounts || []).filter(a => !a.parent_id || !(accounts || []).some(p => p.id === a.parent_id)).map(a => (
+                      {getFilteredDebitAccounts().map(a => (
                         <option key={a.id} value={a.id}>{a.name} ({a.code})</option>
                       ))}
                     </select>
@@ -865,7 +1008,7 @@ export default function AccountingPage() {
                     )}
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs sm:text-sm">Credit Account (Cr.)</Label>
+                    <Label className="text-xs sm:text-sm">{getCreditLabel()}</Label>
                     <select
                       value={creditParentId}
                       onChange={(e) => {
@@ -882,7 +1025,7 @@ export default function AccountingPage() {
                       className="w-full h-9 sm:h-10 px-3 rounded-lg border border-border bg-background text-foreground text-xs sm:text-sm"
                     >
                       <option value="">Select Account Head</option>
-                      {(accounts || []).filter(a => !a.parent_id || !(accounts || []).some(p => p.id === a.parent_id)).map(a => (
+                      {getFilteredCreditAccounts().map(a => (
                         <option key={a.id} value={a.id}>{a.name} ({a.code})</option>
                       ))}
                     </select>
@@ -908,7 +1051,7 @@ export default function AccountingPage() {
                   <div className="space-y-1"><Label className="text-xs sm:text-sm">Posting Date</Label><Input type="date" value={voucherForm.transaction_date} onChange={(e) => setVoucherForm({ ...voucherForm, transaction_date: e.target.value })} className="bg-background border-border h-9 sm:h-10 text-xs sm:text-sm" /></div>
                 </div>
                 <div className="space-y-1"><Label className="text-xs sm:text-sm">Narration</Label><Input placeholder="Enter transactional details" value={voucherForm.description} onChange={(e) => setVoucherForm({ ...voucherForm, description: e.target.value })} className="bg-background border-border h-9 sm:h-10 text-xs sm:text-sm" /></div>
-                <DialogFooter className="pt-2"><Button type="submit" className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold w-full rounded-xl h-10 text-xs sm:text-sm">Post Journal Voucher</Button></DialogFooter>
+                <DialogFooter className="pt-2"><Button type="submit" className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold w-full rounded-xl h-10 text-xs sm:text-sm">Post {voucherForm.voucher_type} Voucher</Button></DialogFooter>
               </form>
             </DialogContent>
           </Dialog>
@@ -1148,6 +1291,22 @@ export default function AccountingPage() {
                       <span className="text-[10px] sm:text-xs text-muted-foreground uppercase font-bold shrink-0">To</span>
                       <Input type="date" value={ledgerEnd} onChange={e => setLedgerEnd(e.target.value)} className="h-9 text-xs bg-background border-border w-full sm:w-32 rounded-xl" />
                     </div>
+                  </div>
+                  <div className="w-full sm:w-auto">
+                    <select
+                      value={selectedVoucherType}
+                      onChange={(e) => setSelectedVoucherType(e.target.value)}
+                      className="h-9 px-3 rounded-xl border border-border bg-background text-xs font-semibold text-foreground w-full sm:w-auto"
+                    >
+                      <option value="ALL">All Types ({(vouchers || []).length})</option>
+                      <option value="PAYMENT">Payment ({(vouchers || []).filter(v => (v.description?.includes('[PAYMENT]') || v.voucher_no?.startsWith('PMT') || v.voucher_no?.startsWith('TL-PAY'))).length})</option>
+                      <option value="RECEIPT">Receipt ({(vouchers || []).filter(v => (v.description?.includes('[RECEIPT]') || v.voucher_no?.startsWith('RCT') || v.voucher_no?.startsWith('TL-REC'))).length})</option>
+                      <option value="CONTRA">Contra ({(vouchers || []).filter(v => (v.description?.includes('[CONTRA]') || v.voucher_no?.startsWith('CNT'))).length})</option>
+                      <option value="JOURNAL">Journal ({(vouchers || []).filter(v => (v.description?.includes('[JOURNAL]') || v.voucher_no?.startsWith('JV'))).length})</option>
+                      <option value="SALE">Sales ({(vouchers || []).filter(v => (v.description?.includes('SALE') || v.voucher_no?.startsWith('SLS'))).length})</option>
+                      <option value="PURCHASE">Purchase ({(vouchers || []).filter(v => (v.description?.includes('PURCHASE') || v.voucher_no?.startsWith('PUR'))).length})</option>
+                      <option value="CREDIT">Credit Note ({(vouchers || []).filter(v => (v.description?.includes('CREDIT') || v.voucher_no?.startsWith('CRN'))).length})</option>
+                    </select>
                   </div>
                   <div className="relative w-full sm:w-48">
                     <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />

@@ -129,7 +129,18 @@ export class AccountingService {
     return this.prisma.account.findUnique({ where: { id: account.id } });
   }
 
-  async postVoucher(data: { description: string; amount: number; debit_code: string; credit_code: string; created_by?: string; transaction_date?: string; invoice_id?: string; payment_id?: string; voucher_no?: string; }) {
+  async postVoucher(data: { 
+    description: string; 
+    amount: number; 
+    debit_code: string; 
+    credit_code: string; 
+    voucher_type?: "PAYMENT" | "RECEIPT" | "CONTRA" | "JOURNAL" | "SALES" | "PURCHASE" | string;
+    created_by?: string; 
+    transaction_date?: string; 
+    invoice_id?: string; 
+    payment_id?: string; 
+    voucher_no?: string; 
+  }) {
     const amt = Number(data.amount);
     if (isNaN(amt) || amt <= 0) throw new BadRequestException("Invalid amount");
     const debitAcc = await this.prisma.account.findUnique({ where: { code: data.debit_code } });
@@ -137,14 +148,53 @@ export class AccountingService {
     if (!debitAcc) throw new BadRequestException(`Debit account with code ${data.debit_code} not found`);
     if (!creditAcc) throw new BadRequestException(`Credit account with code ${data.credit_code} not found`);
     if (debitAcc.id === creditAcc.id) throw new BadRequestException("Debit and credit accounts must be different");
+
+    const vType = (data.voucher_type || "JOURNAL").toUpperCase();
+
+    // Validation guards by Voucher Type
+    if (vType === "CONTRA") {
+      if (debitAcc.type !== "ASSET" || creditAcc.type !== "ASSET") {
+        throw new BadRequestException("Contra vouchers can only be recorded between Bank or Cash (Asset) accounts");
+      }
+    } else if (vType === "PAYMENT") {
+      if (creditAcc.type !== "ASSET") {
+        throw new BadRequestException("Payment voucher Credit side must be a Bank or Cash (Asset) account");
+      }
+    } else if (vType === "RECEIPT") {
+      if (debitAcc.type !== "ASSET") {
+        throw new BadRequestException("Receipt voucher Debit side must be a Bank or Cash (Asset) account");
+      }
+    }
+
     return this.prisma.$transaction(async (tx) => {
+      let prefix = "JV";
+      if (vType === "PAYMENT") prefix = "PMT";
+      else if (vType === "RECEIPT") prefix = "RCT";
+      else if (vType === "CONTRA") prefix = "CNT";
+      else if (vType === "SALES" || vType === "SALE") prefix = "SLS";
+      else if (vType === "PURCHASE") prefix = "PUR";
+      else if (vType === "CREDIT_NOTE" || vType === "CREDITNOTE") prefix = "CRN";
+      else if (vType === "DEBIT_NOTE" || vType === "DEBITNOTE") prefix = "DBN";
+      else prefix = "JV";
+
       const year = new Date().getFullYear();
-      const count = await tx.ledgerEntry.count();
-      const voucherNo = data.voucher_no || `JV-${year}-${String(count + 1).padStart(4, "0")}`;
+      const typeCount = await tx.ledgerEntry.count({
+        where: { voucher_no: { startsWith: `${prefix}-${year}` } }
+      });
+      const baseVoucherNo = data.voucher_no || `${prefix}-${year}-${String(typeCount + 1).padStart(4, "0")}`;
+      let finalVoucherNo = baseVoucherNo;
+      let suffix = 1;
+      while (await tx.ledgerEntry.findUnique({ where: { voucher_no: finalVoucherNo } })) {
+        finalVoucherNo = `${baseVoucherNo}-${suffix++}`;
+      }
+
+      const rawDesc = data.description?.trim() || "";
+      const desc = rawDesc.startsWith("[") ? rawDesc : `[${vType}] ${rawDesc}`;
+
       const entry = await tx.ledgerEntry.create({
         data: { 
-          voucher_no: voucherNo, 
-          description: data.description, 
+          voucher_no: finalVoucherNo, 
+          description: desc, 
           amount: amt, 
           debit_account_id: debitAcc.id, 
           credit_account_id: creditAcc.id, 
@@ -158,7 +208,22 @@ export class AccountingService {
       await tx.account.update({ where: { id: debitAcc.id }, data: { balance: { increment: amt * debitMult } } });
       const creditMult = (creditAcc.type === "ASSET" || creditAcc.type === "EXPENSE") ? -1 : 1;
       await tx.account.update({ where: { id: creditAcc.id }, data: { balance: { increment: amt * creditMult } } });
-      tx.auditLog.create({ data: { action: "POST_VOUCHER", entity_type: "LEDGER_ENTRY", entity_id: entry.id, new_data: JSON.stringify({ voucher_no: voucherNo, debit: `${debitAcc.name} (${debitAcc.code})`, credit: `${creditAcc.name} (${creditAcc.code})`, amount: amt, created_by: data.created_by || "System" }), user_id: data.created_by || "System" } }).catch(() => {});
+      tx.auditLog.create({ 
+        data: { 
+          action: "POST_VOUCHER", 
+          entity_type: "LEDGER_ENTRY", 
+          entity_id: entry.id, 
+          new_data: JSON.stringify({ 
+            voucher_no: finalVoucherNo, 
+            voucher_type: vType,
+            debit: `${debitAcc.name} (${debitAcc.code})`, 
+            credit: `${creditAcc.name} (${creditAcc.code})`, 
+            amount: amt, 
+            created_by: data.created_by || "System" 
+          }), 
+          user_id: data.created_by || "System" 
+        } 
+      }).catch(() => {});
       return entry;
     });
   }
@@ -504,7 +569,16 @@ export class AccountingService {
     if (bankAcc.type !== "ASSET") throw new BadRequestException("Payment/Deposit account must be of classification ASSET");
     const debit_code = data.type === "EXPENSE" ? categoryAcc.code : bankAcc.code;
     const credit_code = data.type === "EXPENSE" ? bankAcc.code : categoryAcc.code;
-    return this.postVoucher({ description: data.description, amount: data.amount, debit_code, credit_code, created_by: data.created_by, transaction_date: data.transaction_date });
+    const voucher_type = data.type === "EXPENSE" ? "PAYMENT" : "RECEIPT";
+    return this.postVoucher({ 
+      description: data.description, 
+      amount: data.amount, 
+      debit_code, 
+      credit_code, 
+      voucher_type,
+      created_by: data.created_by, 
+      transaction_date: data.transaction_date 
+    });
   }
 
   async deleteVouchersForInvoice(invoiceId: string) {
@@ -707,7 +781,7 @@ export class AccountingService {
 
         // Helper to resolve or auto-create account
         const getOrCreateAccount = async (name: string, defaultType: string = "ASSET") => {
-          const cleanName = (name || "Unknown Account").trim().slice(0, 250);
+          const cleanName = (name || "Unknown Account").replace(/\s+/g, " ").trim().slice(0, 250);
           const key = cleanName.toLowerCase();
           if (accountMap.has(key)) return accountMap.get(key);
 
@@ -773,11 +847,11 @@ export class AccountingService {
           return newAcc;
         };
 
-        // 2. Pre-fetch existing voucher numbers to guarantee zero unique collision
+        // 2. Pre-fetch existing voucher numbers to guarantee zero unique collision (case-insensitive)
         const existingEntries = await tx.ledgerEntry.findMany({
           select: { voucher_no: true },
         });
-        const existingVoucherNos = new Set(existingEntries.map(e => e.voucher_no));
+        const existingVoucherNos = new Set(existingEntries.map(e => (e.voucher_no || "").toLowerCase().trim()));
 
         // 3. Track balance deltas in-memory to reduce DB round-trips from thousands to dozens
         const balanceDeltas = new Map<string, number>();
@@ -823,10 +897,10 @@ export class AccountingService {
             let safeBase = `${safePrefix}-${safeVNum}${safeSuffix}`.slice(0, 80);
             let voucherNo = safeBase;
             let attempt = 1;
-            while (existingVoucherNos.has(voucherNo)) {
+            while (existingVoucherNos.has(voucherNo.toLowerCase().trim())) {
               voucherNo = `${safeBase}-${attempt++}`;
             }
-            existingVoucherNos.add(voucherNo);
+            existingVoucherNos.add(voucherNo.toLowerCase().trim());
 
             const vTypeTag = (v.voucherType || "JOURNAL").toUpperCase();
             const cleanNarration = v.narration ? v.narration.trim() : `Auto-generated: ${v.voucherType || 'Transaction'} between ${debitLedgerName} and ${creditLedgerName}`;
