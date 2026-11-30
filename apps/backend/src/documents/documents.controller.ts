@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
   Req,
+  Res,
   Header,
   Headers,
   UseInterceptors,
@@ -195,6 +196,35 @@ export class DocumentsController {
     @Req() req: any,
   ) {
     return this.documentsService.deliverProjectCertificatesEmail(clientId, projectId, req.user);
+  }
+
+  @Get('download/client/:clientId/project/:projectId')
+  @Permissions('READ_DOCUMENT')
+  async downloadProjectCertificates(
+    @Param('clientId') clientId: string,
+    @Param('projectId') projectId: string,
+    @Req() req: any,
+    @Res() res: any,
+  ) {
+    try {
+      const { buffer, filename } = await this.documentsService.downloadProjectCertificatesPdf(
+        clientId,
+        projectId,
+        req.user,
+      );
+
+      res.set({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Length': buffer.length,
+      });
+      res.end(buffer);
+    } catch (err: any) {
+      console.error('[Download Error] download/client/:clientId/project/:projectId failed:', err?.message);
+      const status = err?.status || 500;
+      const message = err?.message || 'Failed to download combined project certificates';
+      res.status(status).json({ error: message, message });
+    }
   }
 
   @Post(':id/send-reminder')

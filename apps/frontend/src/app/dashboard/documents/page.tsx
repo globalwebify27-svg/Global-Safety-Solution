@@ -389,6 +389,61 @@ export default function DocumentVaultPage() {
 
   const [emailingCertId, setEmailingCertId] = useState<string | null>(null);
   const [emailingProjectId, setEmailingProjectId] = useState<string | null>(null);
+  const [downloadingProjectId, setDownloadingProjectId] = useState<string | null>(null);
+
+  const handleDownloadProjectCertificates = async (
+    clientId: string,
+    projectId: string,
+    projKey: string,
+    certCount: number,
+    projectName?: string
+  ) => {
+    if (!token) return;
+    if (certCount === 0) {
+      toast.error("This project has no generated certificates to download.");
+      return;
+    }
+    setDownloadingProjectId(projKey);
+    try {
+      const res = await fetch(`${API_BASE_URL}/documents/download/client/${clientId}/project/${projectId}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) {
+        let errMessage = "Failed to download project certificates.";
+        try {
+          const errData = await res.json();
+          if (errData?.message) errMessage = errData.message;
+        } catch {
+          // ignore
+        }
+        toast.error(errMessage);
+        return;
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const contentDisposition = res.headers.get("content-disposition");
+      let filename = `Certificates_${(projectName || 'Project').replace(/[^a-zA-Z0-9_\-\.]/g, '_')}.pdf`;
+      if (contentDisposition) {
+        const match = contentDisposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) {
+          filename = match[1];
+        }
+      }
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success("Combined project certificates downloaded successfully!");
+    } catch {
+      toast.error("Network error downloading project certificates.");
+    } finally {
+      setDownloadingProjectId(null);
+    }
+  };
 
   const handleEmailCertificate = async (docId: string) => {
     if (!token) return;
@@ -1116,7 +1171,32 @@ export default function DocumentVaultPage() {
                                     </div>
                                   </div>
 
-                                  <div className="flex items-center gap-2.5 sm:gap-3 text-muted-foreground self-end sm:self-auto shrink-0">
+                                  <div className="flex items-center gap-2 sm:gap-2.5 text-muted-foreground self-end sm:self-auto shrink-0">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={downloadingProjectId === projKey || projectNode.certificates.length === 0}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDownloadProjectCertificates(
+                                          clientNode.client_id,
+                                          projectNode.project_id,
+                                          projKey,
+                                          projectNode.certificates.length,
+                                          projectNode.project_name || projectNode.project_id || 'Certificates'
+                                        );
+                                      }}
+                                      className="h-8 px-3 text-xs font-bold border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 hover:border-emerald-500/50 transition-colors shadow-sm"
+                                      title="Download all certificates for this project combined into a single document"
+                                    >
+                                      {downloadingProjectId === projKey ? (
+                                        <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                                      ) : (
+                                        <Download className="w-3.5 h-3.5 mr-1.5" />
+                                      )}
+                                      Download All
+                                    </Button>
+
                                     {!isClient && (
                                       <Button
                                         size="sm"

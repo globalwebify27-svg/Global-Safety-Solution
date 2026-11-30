@@ -53,6 +53,7 @@
     "nodemailer": "^9.0.3",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "pdf-lib": "^1.17.1",
     "pdfkit": "^0.18.0",
     "prisma": "^5.12.0",
     "qrcode": "^1.5.4",

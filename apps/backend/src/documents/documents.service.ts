@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, BadRequestException, InternalServerErrorException, Inject, forwardRef } from '@nestjs/common';
 import * as path from 'path';
 import * as fs from 'fs';
+import { PDFDocument } from 'pdf-lib';
 import { PrismaService } from '../prisma/prisma.service';
 import { LocalStorageService } from '../common/services/local-storage.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
@@ -1202,6 +1203,140 @@ export class DocumentsService {
     });
 
     return { success: true, message: `Project certificates email delivered to ${targetEmail}`, result };
+  }
+
+  async downloadProjectCertificatesPdf(clientId: string, projectId: string, userPayload: any): Promise<{ buffer: Buffer; filename: string }> {
+    // 1. Fetch authorized hierarchy for this user to perform scoping and security checks
+    const hierarchyResult = await this.getVaultHierarchy(userPayload);
+    const clientNode = hierarchyResult.hierarchy.find(c => c.client_id === clientId);
+
+    if (!clientNode) {
+      let userClientId: string | undefined;
+      const userId = userPayload?.userId || userPayload?.id || userPayload?.sub;
+      if (userId) {
+        const user = await this.prisma.user.findUnique({
+          where: { id: userId },
+          include: { roles: { include: { role: true } } },
+        });
+        const isClient = user?.roles?.some((ur: any) => ur.role.name === 'CLIENT' || ur.role.name === 'CLIENTS') || (user?.designation || '').toUpperCase().includes('CLIENT');
+        if (isClient && user?.email) {
+          const clientRecord = await this.prisma.client.findFirst({ where: { email: user.email } });
+          userClientId = clientRecord?.id;
+        }
+      }
+      if (userClientId && userClientId !== clientId) {
+        throw new NotFoundException('Client not found or you do not have permission to access it.');
+      }
+
+      if (clientId !== 'general_unassigned') {
+        const clientExists = await this.prisma.client.findUnique({ where: { id: clientId } });
+        if (!clientExists) throw new NotFoundException('Client not found.');
+      }
+      if (projectId !== 'general') {
+        const projectExists = await this.prisma.project.findUnique({ where: { id: projectId } });
+        if (!projectExists) throw new NotFoundException('Project folder not found.');
+      }
+
+      throw new BadRequestException('The project has no generated certificates to download.');
+    }
+
+    const projectNode = clientNode.projects.find(p => p.project_id === projectId);
+    if (!projectNode) {
+      if (projectId !== 'general') {
+        const projectExists = await this.prisma.project.findUnique({ where: { id: projectId } });
+        if (!projectExists) throw new NotFoundException('Project folder not found.');
+      }
+      throw new BadRequestException('The project has no generated certificates to download.');
+    }
+
+    const certificates = projectNode.certificates;
+    if (!certificates || certificates.length === 0) {
+      throw new BadRequestException('The project has no generated certificates to download.');
+    }
+
+    // 2. Collect PDF buffers for all certificates in the project
+    const pdfBuffers: { buffer: Buffer; name: string }[] = [];
+
+    for (const cert of certificates) {
+      const doc = await this.prisma.document.findUnique({
+        where: { id: cert.id },
+        include: { client: true, project: true },
+      });
+
+      if (!doc) {
+        continue;
+      }
+
+      const validAttachment = this.resolveValidAttachment(doc.file_url, doc.name);
+      let pdfBuffer: Buffer | null = null;
+
+      if (validAttachment && validAttachment.path) {
+        try {
+          pdfBuffer = fs.readFileSync(validAttachment.path);
+        } catch (e) {
+          console.error(`Error reading local attachment for doc ${doc.id}:`, e);
+        }
+      }
+
+      if (!pdfBuffer) {
+        const certRecord = await this.findMatchingCertificateRecord(doc);
+        if (certRecord) {
+          try {
+            pdfBuffer = await this.certificatesService.getOrGeneratePdf(certRecord.id);
+          } catch (e: any) {
+            console.error(`Error generating official certificate PDF from CertificatesService for doc ${doc.id}:`, e);
+          }
+        }
+      }
+
+      if (!pdfBuffer) {
+        try {
+          pdfBuffer = await this.createCertificatePdfBuffer(doc);
+        } catch (e: any) {
+          console.error(`Error generating fallback certificate PDF for doc ${doc.id}:`, e);
+        }
+      }
+
+      if (pdfBuffer && pdfBuffer.length > 0) {
+        pdfBuffers.push({ buffer: pdfBuffer, name: doc.name });
+      }
+    }
+
+    if (pdfBuffers.length === 0) {
+      throw new BadRequestException('Could not retrieve or generate any valid PDF certificates for this project.');
+    }
+
+    // 3. Merge all collected PDF pages into one unified document
+    const mergedPdf = await PDFDocument.create();
+    let totalMergedPages = 0;
+
+    for (const item of pdfBuffers) {
+      try {
+        const pdf = await PDFDocument.load(item.buffer, { ignoreEncryption: true });
+        const copiedPages = await mergedPdf.copyPages(pdf, pdf.getPageIndices());
+        copiedPages.forEach((page) => mergedPdf.addPage(page));
+        totalMergedPages += copiedPages.length;
+      } catch (err: any) {
+        console.error(`Error merging PDF pages for ${item.name}:`, err);
+      }
+    }
+
+    if (totalMergedPages === 0) {
+      throw new InternalServerErrorException('Failed to process and merge certificate pages into a single document.');
+    }
+
+    const mergedPdfBytes = await mergedPdf.save();
+    const finalBuffer = Buffer.from(mergedPdfBytes);
+
+    const safeProjName = (projectNode.project_name || projectNode.project_code || 'Project')
+      .replace(/[^a-zA-Z0-9_\-\.]/g, '_')
+      .substring(0, 50);
+    const filename = `Certificates_${safeProjName}.pdf`;
+
+    return {
+      buffer: finalBuffer,
+      filename,
+    };
   }
 
   async sendRenewalReminder(id: string, recipientEmail?: string) {
