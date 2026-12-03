@@ -150,6 +150,125 @@ export class LocalStorageService {
         }
     }
 
+    /**
+     * Validates certificate asset image files (PNG, JPG, JPEG, WebP) up to 5 MB.
+     */
+    validateCertificateAssetImage(
+        fileBuffer: Buffer,
+        originalName: string,
+        fileMimeType?: string,
+        maxSizeBytes: number = 5 * 1024 * 1024,
+    ): string {
+        if (!fileBuffer || fileBuffer.length === 0) {
+            throw new BadRequestException('Uploaded image file is empty.');
+        }
+
+        if (fileBuffer.length > maxSizeBytes) {
+            const sizeMB = (fileBuffer.length / (1024 * 1024)).toFixed(2);
+            throw new BadRequestException(
+                `Image size (${sizeMB} MB) exceeds maximum allowed limit of ${(maxSizeBytes / (1024 * 1024)).toFixed(0)} MB.`,
+            );
+        }
+
+        const sanitizedName = this.sanitizeFilename(originalName);
+        let ext = path.extname(sanitizedName).toLowerCase();
+
+        if (!ext && fileMimeType) {
+            if (fileMimeType.includes('png')) ext = '.png';
+            else if (fileMimeType.includes('jpeg') || fileMimeType.includes('jpg')) ext = '.jpg';
+            else if (fileMimeType.includes('webp')) ext = '.webp';
+        }
+
+        const allowedImageExts = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+        if (!ext || !allowedImageExts.has(ext)) {
+            throw new BadRequestException(
+                `Unsupported image format "${ext || 'unknown'}". Allowed formats: PNG, JPG, JPEG, WebP.`,
+            );
+        }
+
+        this.validateMimeBytes(fileBuffer, ext);
+        if (ext === '.webp' && fileBuffer.length >= 12) {
+            const webpMarker = fileBuffer.subarray(8, 12).toString('ascii');
+            if (webpMarker !== 'WEBP') {
+                throw new BadRequestException('File content does not match WebP image format.');
+            }
+        }
+
+        return ext;
+    }
+
+    /**
+     * Saves an immutable certificate signature or stamp image into persistent_uploads/cert-assets/.
+     * Returns a portable relative path `/public/uploads/cert-assets/<uuid><ext>` and never overwrites older assets.
+     */
+    async saveCertificateAsset(
+        fileBuffer: Buffer,
+        originalName: string,
+        fileMimeType?: string,
+    ): Promise<string> {
+        const ext = this.validateCertificateAssetImage(fileBuffer, originalName, fileMimeType);
+        const uniqueFileName = `${uuidv4()}${ext}`;
+        let wroteAny = false;
+
+        for (const baseDir of this.targetDirs) {
+            try {
+                const certAssetsDir = path.join(baseDir, 'cert-assets');
+                if (!fs.existsSync(certAssetsDir)) {
+                    fs.mkdirSync(certAssetsDir, { recursive: true });
+                }
+                await fs.promises.writeFile(path.join(certAssetsDir, uniqueFileName), fileBuffer);
+                wroteAny = true;
+            } catch (err: any) {
+                console.warn(`Certificate asset write notice for ${baseDir}:`, err?.message || err);
+            }
+        }
+
+        if (!wroteAny) {
+            throw new InternalServerErrorException('Failed to persist certificate asset image.');
+        }
+
+        return `/public/uploads/cert-assets/${uniqueFileName}`;
+    }
+
+    /**
+     * Reads a stored asset buffer from persistent_uploads given a relative or full `/public/uploads/...` URL.
+     */
+    readStoredAssetBuffer(assetUrl: string | null | undefined): Buffer | null {
+        if (!assetUrl || assetUrl === '#') return null;
+
+        try {
+            let urlPath = assetUrl.trim();
+            if (urlPath.startsWith('http://') || urlPath.startsWith('https://')) {
+                urlPath = new URL(urlPath).pathname;
+            }
+
+            const marker = '/public/uploads/';
+            const idx = urlPath.indexOf(marker);
+            if (idx === -1) return null;
+
+            const relativeSubPath = urlPath.substring(idx + marker.length).replace(/^\/+/, '');
+            if (!relativeSubPath || relativeSubPath.includes('..') || relativeSubPath.includes('\0')) {
+                return null;
+            }
+
+            const safeParts = relativeSubPath.split('/').filter(Boolean);
+            for (const baseDir of this.targetDirs) {
+                const candidate = path.resolve(baseDir, ...safeParts);
+                const resolvedBase = path.resolve(baseDir);
+                if (!candidate.startsWith(resolvedBase + path.sep)) {
+                    continue;
+                }
+                if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    return fs.readFileSync(candidate);
+                }
+            }
+        } catch (err: any) {
+            console.warn('[LocalStorageService] Failed reading stored asset:', err?.message || err);
+        }
+
+        return null;
+    }
+
     // =====================================================================
     // FILE SAVE
     // =====================================================================

@@ -8,6 +8,7 @@ import {
   Banknote, 
   Plus, 
   Download, 
+  Eye,
   CheckCircle2, 
   Clock, 
   AlertCircle, 
@@ -20,6 +21,7 @@ import {
   ArrowUpRight,
   UserCircle
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -31,12 +33,16 @@ interface PayrollRecord {
   month: number;
   year: number;
   base_salary: number;
+  gross_earnings?: number | null;
+  total_deductions?: number | null;
   bonus: number;
   deductions: number;
   pf_deduction: number;
   esi_deduction: number;
   net_pay: number;
   status: string;
+  is_locked?: boolean;
+  components_snapshot?: string | null;
   paid_at: string | null;
   user: {
     name: string;
@@ -126,13 +132,33 @@ export default function PayrollPage() {
     setPaymentModalOpen(true);
   };
 
+  const getGrossEarnings = (record: PayrollRecord) =>
+    record.gross_earnings != null
+      ? Number(record.gross_earnings)
+      : Number(record.base_salary || 0) + Number(record.bonus || 0);
+
+  const getRecordDeductions = (record: PayrollRecord) =>
+    record.total_deductions != null
+      ? Number(record.total_deductions)
+      : Number(record.pf_deduction || 0) +
+        Number(record.esi_deduction || 0) +
+        Number(record.deductions || 0);
+
   const handleConfirmPayment = async () => {
     if (!selectedRecord) return;
     const finalBonus = Number(bonusInput || 0);
     const finalDeductions = Number(deductionsInput || 0);
-    
+    const grossBase =
+      selectedRecord.gross_earnings != null
+        ? Number(selectedRecord.gross_earnings) - Number(selectedRecord.bonus || 0)
+        : Number(selectedRecord.base_salary || 0);
+    const baseDeductions =
+      selectedRecord.total_deductions != null
+        ? Math.max(0, Number(selectedRecord.total_deductions) - Number(selectedRecord.deductions || 0))
+        : Number(selectedRecord.pf_deduction || 0) + Number(selectedRecord.esi_deduction || 0);
+
     // Live validation
-    const computedNetPay = Number(selectedRecord.base_salary) + finalBonus - Number(selectedRecord.pf_deduction) - Number(selectedRecord.esi_deduction) - finalDeductions;
+    const computedNetPay = grossBase + finalBonus - baseDeductions - finalDeductions;
     if (computedNetPay < 0) {
       alert("Error: Total deductions exceed earnings, resulting in negative net payout. Please review the values.");
       return;
@@ -143,84 +169,51 @@ export default function PayrollPage() {
     setSelectedRecord(null);
   };
 
+  const [downloadingPayslipId, setDownloadingPayslipId] = useState<string | null>(null);
+
   const getMonthName = (m: number) => {
     return new Date(2000, m - 1).toLocaleString('default', { month: 'long' });
   };
 
-  const generatePayslipPDF = async (record: PayrollRecord) => {
-    const jsPDF = (await import("jspdf")).default;
-    const autoTable = (await import("jspdf-autotable")).default;
-    const doc = new jsPDF();
-    
-    // Header
-    doc.setFontSize(22);
-    doc.setTextColor(37, 99, 235); // Blue-600
-    doc.text("GLOBAL SAFETY SOLUTION", 20, 20);
-    
-    doc.setFontSize(10);
-    doc.setTextColor(100);
-    doc.text("Employee Payslip - Confidential", 20, 26);
-    
-    // Payslip Details
-    doc.setTextColor(0);
-    doc.setFontSize(12);
-    doc.text(`Period: ${getMonthName(record.month)} ${record.year}`, 140, 20);
-    doc.text(`Employee ID: ${record.user.employee_id}`, 140, 26);
-    
-    // Employee Info
-    doc.line(20, 35, 190, 35);
-    doc.setFontSize(11);
-    doc.text("EMPLOYEE DETAILS", 20, 45);
-    doc.setFontSize(10);
-    doc.text(`Name: ${record.user.name}`, 20, 52);
-    doc.text(`Designation: ${record.user.designation}`, 20, 58);
-    
-    // Financials Table
-    autoTable(doc, {
-      startY: 70,
-      head: [['Description', 'Earnings', 'Deductions']],
-      body: [
-        ['Base Salary', `INR ${Number(record.base_salary).toLocaleString()}`, '-'],
-        ['Bonus / Incentives', `INR ${Number(record.bonus).toLocaleString()}`, '-'],
-        ['PF Deduction', '-', `INR ${Number(record.pf_deduction || 0).toLocaleString()}`],
-        ['ESI Deduction', '-', `INR ${Number(record.esi_deduction || 0).toLocaleString()}`],
-        ['Other Deductions', '-', `INR ${Number(record.deductions || 0).toLocaleString()}`],
-      ],
-      headStyles: { fillColor: [37, 99, 235], textColor: [255, 255, 255] },
-      columnStyles: {
-        1: { halign: 'right' },
-        2: { halign: 'right' },
+  const generatePayslipPDF = async (record: PayrollRecord, preview: boolean = false) => {
+    if (!token) {
+      toast.error("Please log in again to access payslips.");
+      return;
+    }
+    setDownloadingPayslipId(record.id);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/hr/payroll/${record.id}/payslip${preview ? '?view=true' : ''}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || "Failed to generate payslip PDF.");
+        return;
       }
-    });
-    
-    // Summary
-    const finalY = (doc as any).lastAutoTable.finalY;
-    doc.setFillColor(245, 245, 245);
-    doc.rect(120, finalY + 5, 70, 36, 'F');
-    
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(80);
-    doc.text(`Gross Salary: INR ${(Number(record.base_salary) + Number(record.bonus)).toLocaleString()}`, 125, finalY + 12);
-    doc.text(`Total Deductions: INR ${(Number(record.pf_deduction || 0) + Number(record.esi_deduction || 0) + Number(record.deductions || 0)).toLocaleString()}`, 125, finalY + 18);
-    
-    doc.line(125, finalY + 22, 185, finalY + 22);
-    
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(0);
-    doc.text("NET PAYOUT:", 125, finalY + 27);
-    doc.text(`INR ${Number(record.net_pay).toLocaleString()}`, 125, finalY + 34);
-    
-    // Notes
-    doc.setFontSize(9);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(100);
-    doc.text("Notes:", 20, finalY + 50);
-    doc.text("1. This is a computer-generated payslip and does not require a physical signature.", 20, finalY + 56);
-    doc.text("2. Please contact the HR department for any discrepancies.", 20, finalY + 62);
-    
-    doc.save(`Payslip_${record.user.name.replace(' ', '_')}_${getMonthName(record.month)}_${record.year}.pdf`);
+
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      if (preview) {
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      } else {
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        const safeEmpName = (record.user?.name || "Employee").replace(/\s+/g, "_");
+        link.download = `Payslip_${safeEmpName}_${getMonthName(record.month)}_${record.year}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      }
+    } catch {
+      toast.error("Network error while generating payslip PDF.");
+    } finally {
+      setDownloadingPayslipId(null);
+    }
   };
 
   const stats = [
@@ -359,14 +352,22 @@ export default function PayrollPage() {
                       <span className="text-xs font-bold text-foreground">{getMonthName(record.month)} {record.year}</span>
                     </td>
                     <td className="px-8 py-6">
-                      <span className="text-sm font-bold text-muted-foreground italic">₹{Number(record.base_salary).toLocaleString()}</span>
+                      <div className="flex flex-col">
+                        <span className="text-sm font-bold text-foreground">₹{getGrossEarnings(record).toLocaleString()}</span>
+                        {record.gross_earnings != null && Number(record.gross_earnings) !== Number(record.base_salary) && (
+                          <span className="text-[9px] font-semibold text-muted-foreground">
+                            Base: ₹{Number(record.base_salary).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-8 py-6">
                       <div className="flex flex-col">
                         <span className="text-sm font-black text-foreground">₹{Number(record.net_pay).toLocaleString()}</span>
-                        {(Number(record.pf_deduction || 0) > 0 || Number(record.esi_deduction || 0) > 0 || Number(record.deductions || 0) > 0) && (
+                        {getRecordDeductions(record) > 0 && (
                           <span className="text-[9px] font-bold text-muted-foreground uppercase tracking-tighter mt-0.5">
-                            {Number(record.pf_deduction || 0) > 0 && `PF: ₹${Number(record.pf_deduction).toLocaleString()}`}
+                            Total Ded: ₹{getRecordDeductions(record).toLocaleString()}
+                            {Number(record.pf_deduction || 0) > 0 && ` • PF: ₹${Number(record.pf_deduction).toLocaleString()}`}
                             {Number(record.esi_deduction || 0) > 0 && ` • ESI: ₹${Number(record.esi_deduction).toLocaleString()}`}
                             {Number(record.deductions || 0) > 0 && ` • Other: ₹${Number(record.deductions).toLocaleString()}`}
                           </span>
@@ -374,16 +375,33 @@ export default function PayrollPage() {
                       </div>
                     </td>
                     <td className="px-8 py-6">
-                      <span className={cn("px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-tighter shadow-sm ring-1", 
-                        record.status === 'PAID' ? 'bg-emerald-500/10 text-emerald-600 ring-emerald-500/20' :
-                        'bg-amber-500/10 text-amber-600 ring-amber-500/20'
-                      )}>
-                        {record.status}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className={cn("px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-tighter shadow-sm ring-1", 
+                          record.status === 'PAID' ? 'bg-emerald-500/10 text-emerald-600 ring-emerald-500/20' :
+                          'bg-amber-500/10 text-amber-600 ring-amber-500/20'
+                        )}>
+                          {record.status}
+                        </span>
+                        {(record.is_locked || record.status === 'PAID') && (
+                          <span className="px-2 py-0.5 rounded-md text-[9px] font-bold uppercase bg-muted text-muted-foreground border border-border">
+                            Locked
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-8 py-6 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        {record.status !== 'PAID' ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={downloadingPayslipId === record.id}
+                          className="border-border bg-background text-foreground rounded-xl text-[10px] font-black uppercase tracking-widest h-9 px-3 hover:bg-muted"
+                          onClick={() => generatePayslipPDF(record, true)}
+                          title="Preview A4 Payslip PDF"
+                        >
+                          <Eye className="w-3.5 h-3.5 mr-1.5" /> Preview
+                        </Button>
+                        {record.status !== 'PAID' && !record.is_locked ? (
                           <Button 
                             size="sm" 
                             className="bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest h-9 px-4"
@@ -395,10 +413,11 @@ export default function PayrollPage() {
                           <Button 
                             size="sm" 
                             variant="outline"
+                            disabled={downloadingPayslipId === record.id}
                             className="border-emerald-500/20 bg-emerald-500/5 text-emerald-600 rounded-xl text-[10px] font-black uppercase tracking-widest h-9 px-4 hover:bg-emerald-500/10"
-                            onClick={() => generatePayslipPDF(record)}
+                            onClick={() => generatePayslipPDF(record, false)}
                           >
-                            <Download className="w-3.5 h-3.5 mr-2" /> Payslip
+                            <Download className="w-3.5 h-3.5 mr-2" /> {downloadingPayslipId === record.id ? "Generating..." : "Payslip"}
                           </Button>
                         )}
                       </div>
@@ -425,17 +444,39 @@ export default function PayrollPage() {
             <div className="space-y-4 my-4">
               <div className="grid grid-cols-2 gap-4 border border-border rounded-xl p-4 bg-muted/20 text-xs">
                 <div>
-                  <span className="text-muted-foreground block">Base Salary</span>
-                  <span className="font-bold text-foreground">₹{Number(selectedRecord.base_salary).toLocaleString()}</span>
+                  <span className="text-muted-foreground block">
+                    {selectedRecord.gross_earnings != null ? "Gross Earnings" : "Base Salary"}
+                  </span>
+                  <span className="font-bold text-foreground">
+                    ₹{(
+                      selectedRecord.gross_earnings != null
+                        ? Number(selectedRecord.gross_earnings) - Number(selectedRecord.bonus || 0)
+                        : Number(selectedRecord.base_salary)
+                    ).toLocaleString()}
+                  </span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block">Provident Fund (PF)</span>
-                  <span className="font-bold text-rose-500">- ₹{Number(selectedRecord.pf_deduction || 0).toLocaleString()}</span>
+                  <span className="text-muted-foreground block">Structure / Statutory Deductions</span>
+                  <span className="font-bold text-rose-500">
+                    - ₹{(
+                      selectedRecord.total_deductions != null
+                        ? Math.max(0, Number(selectedRecord.total_deductions) - Number(selectedRecord.deductions || 0))
+                        : Number(selectedRecord.pf_deduction || 0) + Number(selectedRecord.esi_deduction || 0)
+                    ).toLocaleString()}
+                  </span>
                 </div>
-                <div>
-                  <span className="text-muted-foreground block">Employee State Insurance (ESI)</span>
-                  <span className="font-bold text-rose-500">- ₹{Number(selectedRecord.esi_deduction || 0).toLocaleString()}</span>
-                </div>
+                {Number(selectedRecord.pf_deduction || 0) > 0 && (
+                  <div>
+                    <span className="text-muted-foreground block">Provident Fund (PF)</span>
+                    <span className="font-bold text-rose-500">- ₹{Number(selectedRecord.pf_deduction || 0).toLocaleString()}</span>
+                  </div>
+                )}
+                {Number(selectedRecord.esi_deduction || 0) > 0 && (
+                  <div>
+                    <span className="text-muted-foreground block">Employee State Insurance (ESI)</span>
+                    <span className="font-bold text-rose-500">- ₹{Number(selectedRecord.esi_deduction || 0).toLocaleString()}</span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -466,10 +507,13 @@ export default function PayrollPage() {
                 <span className="text-sm font-bold text-foreground">Final Net Payable:</span>
                 <span className="text-lg font-black text-emerald-600">
                   ₹{(
-                    Number(selectedRecord.base_salary) + 
-                    Number(bonusInput || 0) - 
-                    Number(selectedRecord.pf_deduction || 0) - 
-                    Number(selectedRecord.esi_deduction || 0) - 
+                    (selectedRecord.gross_earnings != null
+                      ? Number(selectedRecord.gross_earnings) - Number(selectedRecord.bonus || 0)
+                      : Number(selectedRecord.base_salary)) +
+                    Number(bonusInput || 0) -
+                    (selectedRecord.total_deductions != null
+                      ? Math.max(0, Number(selectedRecord.total_deductions) - Number(selectedRecord.deductions || 0))
+                      : Number(selectedRecord.pf_deduction || 0) + Number(selectedRecord.esi_deduction || 0)) -
                     Number(deductionsInput || 0)
                   ).toLocaleString()}
                 </span>

@@ -18,7 +18,14 @@ import {
   ArrowRight,
   FileText,
   MessageSquare,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Stamp,
+  PenTool,
+  Upload,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  Eye
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ProfileForm } from "./ProfileForm";
@@ -56,6 +63,8 @@ export default function SettingsPage() {
   const [orgForm, setOrgForm] = useState({
     companyName: "",
     gstNumber: "",
+    cinNumber: "",
+    payslipJurisdiction: "",
     address: "",
     website: "",
     defaultLicenseNo: ""
@@ -99,6 +108,27 @@ export default function SettingsPage() {
   // Settings Audit Trail States
   const [settingsAuditLogs, setSettingsAuditLogs] = useState<any[]>([]);
 
+  // Certificate Signature & Stamp Configuration States
+  const [certConfig, setCertConfig] = useState({
+    signature_url: "" as string,
+    stamp_url: "" as string,
+    competent_person_name: "",
+    designation: "Competent Person",
+    updated_at: "" as string,
+    config_version: "" as string,
+  });
+  const [uploadingSignature, setUploadingSignature] = useState(false);
+  const [uploadingStamp, setUploadingStamp] = useState(false);
+  const [savingCertConfig, setSavingCertConfig] = useState(false);
+  const [certPreviewModal, setCertPreviewModal] = useState<"signature" | "stamp" | null>(null);
+
+  const resolveAssetUrl = (url?: string | null) => {
+    if (!url) return "";
+    if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("data:")) return url;
+    const base = API_BASE_URL.replace(/\/api$/, "");
+    return `${base}${url.startsWith("/") ? url : `/${url}`}`;
+  };
+
   const fetchSettings = async (ignore = false) => {
     if (!token) return;
     try {
@@ -110,6 +140,8 @@ export default function SettingsPage() {
         setOrgForm({
           companyName: data.company_name || "",
           gstNumber: data.gst_number || "",
+          cinNumber: data.cin_number || "",
+          payslipJurisdiction: data.payslip_jurisdiction || "",
           address: data.address || "",
           website: data.website || "",
           defaultLicenseNo: data.default_license_no || ""
@@ -140,9 +172,34 @@ export default function SettingsPage() {
     }
   };
 
+  const fetchCertificateConfig = async (ignore = false) => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings/certificate-config`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (!ignore && data) {
+          setCertConfig({
+            signature_url: data.signature_url || "",
+            stamp_url: data.stamp_url || "",
+            competent_person_name: data.competent_person_name || "",
+            designation: data.designation || "Competent Person",
+            updated_at: data.updated_at || "",
+            config_version: data.config_version || "",
+          });
+        }
+      }
+    } catch (err) {
+      console.error("Fetch certificate config error:", err);
+    }
+  };
+
   useEffect(() => {
     let ignore = false;
     fetchSettings(ignore);
+    fetchCertificateConfig(ignore);
     fetchSettingsAuditLogs();
     return () => { ignore = true; };
   }, [token]);
@@ -196,6 +253,8 @@ export default function SettingsPage() {
         body: JSON.stringify({
           company_name: orgForm.companyName,
           gst_number: orgForm.gstNumber,
+          cin_number: orgForm.cinNumber,
+          payslip_jurisdiction: orgForm.payslipJurisdiction,
           address: orgForm.address,
           website: orgForm.website,
           default_license_no: orgForm.defaultLicenseNo
@@ -411,10 +470,109 @@ export default function SettingsPage() {
     }
   };
 
-  const isSuperAdmin = user?.email === "admin@globalsafety.com" || user?.email === "amrvbloggers@gmail.com" || user?.role === "SUPER_ADMIN";
+  const isSuperAdmin =
+    user?.email === "admin@globalsafety.com" ||
+    user?.email === "amrvbloggers@gmail.com" ||
+    user?.role === "SUPER_ADMIN" ||
+    user?.roles?.some((ur: { role?: { name?: string } }) => ur.role?.name === "SUPER_ADMIN" || ur.role?.name === "ADMIN" || ur.role?.name === "ORGANIZATION_ADMIN");
+
+  const handleUploadCertAsset = async (file: File, assetType: "signature" | "stamp") => {
+    if (!token) return;
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    if (!["png", "jpg", "jpeg", "webp"].includes(ext)) {
+      toast.error("Unsupported format. Please upload PNG, JPG, or WebP (transparent PNG recommended).");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Image file size must be 5 MB or less.");
+      return;
+    }
+
+    if (assetType === "signature") setUploadingSignature(true);
+    else setUploadingStamp(true);
+
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("assetType", assetType);
+
+      const res = await fetch(`${API_BASE_URL}/settings/certificate-assets/upload`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.message || `Failed to upload ${assetType}.`);
+        return;
+      }
+
+      setCertConfig((prev) => ({
+        ...prev,
+        ...(assetType === "signature" ? { signature_url: data.url } : { stamp_url: data.url }),
+      }));
+      toast.success(`${assetType === "signature" ? "Signature" : "Official Stamp"} uploaded! Click "Save Changes" to activate it for future certificates.`);
+    } catch {
+      toast.error(`Network error while uploading ${assetType}.`);
+    } finally {
+      if (assetType === "signature") setUploadingSignature(false);
+      else setUploadingStamp(false);
+    }
+  };
+
+  const handleSaveCertConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    if (!certConfig.signature_url && !certConfig.stamp_url) {
+      toast.error("Please upload at least a Competent Person signature or company stamp before saving.");
+      return;
+    }
+    if (!certConfig.designation.trim()) {
+      toast.error("Designation is required.");
+      return;
+    }
+
+    setSavingCertConfig(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/settings/certificate-config`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          signature_url: certConfig.signature_url,
+          stamp_url: certConfig.stamp_url,
+          competent_person_name: certConfig.competent_person_name,
+          designation: certConfig.designation,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok) {
+        setCertConfig({
+          signature_url: data.signature_url || "",
+          stamp_url: data.stamp_url || "",
+          competent_person_name: data.competent_person_name || "",
+          designation: data.designation || "Competent Person",
+          updated_at: data.updated_at || "",
+          config_version: data.config_version || "",
+        });
+        toast.success("Certificate Configuration saved! New certificates will use these assets while past certificates remain unchanged.");
+        fetchSettingsAuditLogs();
+      } else {
+        toast.error(data.message || "Failed to save certificate configuration.");
+      }
+    } catch {
+      toast.error("Network error while saving certificate configuration.");
+    } finally {
+      setSavingCertConfig(false);
+    }
+  };
 
   useEffect(() => {
-    if ((activeTab === "roles" || activeTab === "whatsapp") && !isSuperAdmin) {
+    if ((activeTab === "roles" || activeTab === "whatsapp" || activeTab === "certificate-config") && !isSuperAdmin) {
       setActiveTab("profile");
     }
   }, [activeTab, isSuperAdmin]);
@@ -425,6 +583,7 @@ export default function SettingsPage() {
     { id: "organization", label: "Organization", icon: Building2 },
     { id: "notifications", label: "Notifications", icon: Bell },
     ...(isSuperAdmin ? [
+      { id: "certificate-config", label: "Certificate Configuration", icon: Stamp },
       { id: "roles", label: "Roles & Permissions", icon: ShieldCheck },
       { id: "templates", label: "Certificate Templates", icon: FileText },
       { id: "whatsapp", label: "WhatsApp Configuration", icon: MessageSquare }
@@ -602,6 +761,14 @@ export default function SettingsPage() {
                   <Label className="text-muted-foreground">Default License / Competency No.</Label>
                   <Input value={orgForm.defaultLicenseNo || ""} onChange={(e) => setOrgForm({...orgForm, defaultLicenseNo: e.target.value})} placeholder="e.g. 663, dated 11.11.2025, valid upto 10.11.2026" className="bg-background border-border h-11 text-foreground" />
                 </div>
+                <div className="space-y-2">
+                  <Label className="text-muted-foreground">Company CIN Number (Payslips)</Label>
+                  <Input value={orgForm.cinNumber || ""} onChange={(e) => setOrgForm({...orgForm, cinNumber: e.target.value})} placeholder="e.g. U45201GJ2007PTC052112" className="bg-background border-border h-11 text-foreground font-mono" />
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-muted-foreground">Payslip Jurisdiction</Label>
+                  <Input value={orgForm.payslipJurisdiction || ""} onChange={(e) => setOrgForm({...orgForm, payslipJurisdiction: e.target.value})} placeholder="e.g. Ranchi (leave blank for applicable company)" className="bg-background border-border h-11 text-foreground" />
+                </div>
               </div>
 
               <div className="pt-4 flex justify-end">
@@ -646,6 +813,280 @@ export default function SettingsPage() {
                 ))}
               </div>
             </div>
+          )}
+
+          {activeTab === "certificate-config" && (
+            <form onSubmit={handleSaveCertConfig} className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/60 pb-5">
+                <div className="space-y-1">
+                  <h3 className="text-lg font-bold flex items-center gap-2 text-foreground uppercase tracking-tight">
+                    <Stamp className="w-5 h-5 text-blue-600 dark:text-blue-400" /> Certificate Configuration
+                  </h3>
+                  <p className="text-sm text-muted-foreground font-medium">
+                    Manage Competent Person signature, company official stamp, and signatory details. Transparent PNG is recommended.
+                  </p>
+                </div>
+                {certConfig.updated_at && (
+                  <div className="text-right shrink-0 bg-muted/40 border border-border rounded-xl px-3.5 py-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-muted-foreground block">Last Updated Date</span>
+                    <span className="text-xs font-bold text-foreground">
+                      {new Date(certConfig.updated_at).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {(!certConfig.signature_url || !certConfig.stamp_url) && (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3 text-amber-700 dark:text-amber-300 text-xs font-semibold">
+                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Validation Warning: Incomplete Certificate Signatory Assets</p>
+                    <p className="mt-0.5 opacity-90">
+                      {!certConfig.signature_url && !certConfig.stamp_url
+                        ? "Both Competent Person Signature and Company Official Stamp are missing. Until uploaded and saved, new certificates will use the legacy default asset."
+                        : !certConfig.signature_url
+                          ? "Competent Person Signature is missing. Please upload a signature PNG/JPG/WebP."
+                          : "Company Official Stamp is missing. Please upload a circular company stamp PNG/JPG/WebP."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {/* Competent Person Signature Card */}
+                <div className="p-5 rounded-2xl border border-border bg-background/60 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <PenTool className="w-4 h-4 text-blue-600" />
+                      <span className="text-sm font-bold text-foreground">Competent Person Signature</span>
+                    </div>
+                    {certConfig.signature_url ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600">
+                        <CheckCircle2 className="w-3 h-3" /> Configured
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600">
+                        Missing
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="h-36 rounded-xl border border-dashed border-border bg-white flex items-center justify-center p-4 overflow-hidden">
+                    {certConfig.signature_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={resolveAssetUrl(certConfig.signature_url)}
+                        alt="Competent Person Signature Preview"
+                        className="max-h-28 max-w-full object-contain"
+                      />
+                    ) : (
+                      <span className="text-xs text-slate-400 font-medium">No signature uploaded yet</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 cursor-pointer">
+                      <input
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        disabled={uploadingSignature}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleUploadCertAsset(file, "signature");
+                          e.target.value = "";
+                        }}
+                      />
+                      <span className="w-full h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors">
+                        {uploadingSignature ? (
+                          <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Uploading...</>
+                        ) : certConfig.signature_url ? (
+                          <><Upload className="w-3.5 h-3.5" /> Replace Signature</>
+                        ) : (
+                          <><Upload className="w-3.5 h-3.5" /> Upload Signature</>
+                        )}
+                      </span>
+                    </label>
+                    {certConfig.signature_url && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setCertPreviewModal("signature")}
+                        className="h-10 px-3 rounded-xl text-xs font-bold border-border"
+                      >
+                        <Eye className="w-3.5 h-3.5 mr-1" /> Preview
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Company Official Stamp Card */}
+                <div className="p-5 rounded-2xl border border-border bg-background/60 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Stamp className="w-4 h-4 text-indigo-600" />
+                      <span className="text-sm font-bold text-foreground">Company Official Stamp</span>
+                    </div>
+                    {certConfig.stamp_url ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600">
+                        <CheckCircle2 className="w-3 h-3" /> Configured
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600">
+                        Missing
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="h-36 rounded-xl border border-dashed border-border bg-white flex items-center justify-center p-4 overflow-hidden">
+                    {certConfig.stamp_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={resolveAssetUrl(certConfig.stamp_url)}
+                        alt="Company Official Stamp Preview"
+                        className="max-h-28 max-w-full object-contain"
+                      />
+                    ) : (
+                      <span className="text-xs text-slate-400 font-medium">No official stamp uploaded yet</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 cursor-pointer">
+                      <input
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        disabled={uploadingStamp}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleUploadCertAsset(file, "stamp");
+                          e.target.value = "";
+                        }}
+                      />
+                      <span className="w-full h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors">
+                        {uploadingStamp ? (
+                          <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Uploading...</>
+                        ) : certConfig.stamp_url ? (
+                          <><Upload className="w-3.5 h-3.5" /> Replace Stamp</>
+                        ) : (
+                          <><Upload className="w-3.5 h-3.5" /> Upload Stamp</>
+                        )}
+                      </span>
+                    </label>
+                    {certConfig.stamp_url && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setCertPreviewModal("stamp")}
+                        className="h-10 px-3 rounded-xl text-xs font-bold border-border"
+                      >
+                        <Eye className="w-3.5 h-3.5 mr-1" /> Preview
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Competent Person Name & Designation */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-2">
+                  <Label className="text-muted-foreground font-bold">Competent Person Name (Optional)</Label>
+                  <Input
+                    value={certConfig.competent_person_name}
+                    onChange={(e) => setCertConfig({ ...certConfig, competent_person_name: e.target.value })}
+                    placeholder="e.g. Er. Aqueel Ahmad"
+                    className="bg-background border-border h-11 text-foreground"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-muted-foreground font-bold">Designation *</Label>
+                  <Input
+                    required
+                    value={certConfig.designation}
+                    onChange={(e) => setCertConfig({ ...certConfig, designation: e.target.value })}
+                    placeholder="Competent Person"
+                    className="bg-background border-border h-11 text-foreground"
+                  />
+                </div>
+              </div>
+
+              {/* Combined Certificate Signatory Preview */}
+              <div className="p-6 rounded-2xl border border-border bg-white text-slate-900 space-y-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block">
+                  Certificate PDF Signatory Block Preview
+                </span>
+                <div className="flex flex-col items-center justify-center pt-4 pb-2">
+                  <div className="flex items-end justify-center gap-6 min-h-[72px] mb-2">
+                    {certConfig.stamp_url && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={resolveAssetUrl(certConfig.stamp_url)}
+                        alt="Stamp Preview"
+                        className="h-16 w-auto object-contain"
+                      />
+                    )}
+                    {certConfig.signature_url && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={resolveAssetUrl(certConfig.signature_url)}
+                        alt="Signature Preview"
+                        className="h-14 w-auto object-contain"
+                      />
+                    )}
+                  </div>
+                  <div className="w-64 border-t border-slate-800 pt-1.5 text-center space-y-0.5">
+                    {certConfig.competent_person_name && (
+                      <p className="text-xs font-bold text-slate-900">{certConfig.competent_person_name}</p>
+                    )}
+                    <p className="text-xs font-bold text-slate-900">{certConfig.designation || "Competent Person"}</p>
+                    <p className="text-[11px] font-medium text-slate-700">{orgForm.companyName || "Global Safety Solution"}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-border/60">
+                <p className="text-xs text-muted-foreground font-medium">
+                  Previously issued certificates keep their original signature &amp; stamp snapshots permanently.
+                </p>
+                <Button
+                  type="submit"
+                  disabled={savingCertConfig || uploadingSignature || uploadingStamp}
+                  className="bg-blue-600 hover:bg-blue-500 text-white px-8 font-bold h-11 rounded-xl border-0 shadow-lg shadow-blue-500/20 w-full sm:w-auto"
+                >
+                  {savingCertConfig ? "Saving Changes..." : "Save Changes"} <Save className="w-4 h-4 ml-2" />
+                </Button>
+              </div>
+
+              {/* Fullscreen Asset Preview Dialog */}
+              <Dialog open={certPreviewModal !== null} onOpenChange={(o) => !o && setCertPreviewModal(null)}>
+                <DialogContent className="max-w-lg bg-card border border-border rounded-3xl p-6">
+                  <DialogHeader>
+                    <DialogTitle className="text-lg font-bold text-foreground">
+                      {certPreviewModal === "signature" ? "Competent Person Signature Preview" : "Company Official Stamp Preview"}
+                    </DialogTitle>
+                    <DialogDescription className="text-xs text-muted-foreground">
+                      Rendered against white certificate paper background.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="my-4 bg-white rounded-2xl border border-border p-8 flex items-center justify-center min-h-[220px]">
+                    {certPreviewModal === "signature" && certConfig.signature_url && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={resolveAssetUrl(certConfig.signature_url)} alt="Signature Preview" className="max-h-48 max-w-full object-contain" />
+                    )}
+                    {certPreviewModal === "stamp" && certConfig.stamp_url && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={resolveAssetUrl(certConfig.stamp_url)} alt="Stamp Preview" className="max-h-48 max-w-full object-contain" />
+                    )}
+                  </div>
+                  <DialogFooter>
+                    <Button type="button" onClick={() => setCertPreviewModal(null)} className="font-bold rounded-xl px-6">
+                      Close
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </form>
           )}
 
           {activeTab === "roles" && (

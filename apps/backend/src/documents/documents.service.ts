@@ -1589,6 +1589,14 @@ export class DocumentsService {
         }
       });
 
+      if (certRecord) {
+        try {
+          await this.certificatesService.regeneratePdfFromSnapshot(certRecord.id);
+        } catch (regenErr: any) {
+          console.warn('[DocumentsService] Certificate PDF regeneration notice after edit:', regenErr?.message);
+        }
+      }
+
       const updatedDoc = await this.prisma.document.findUnique({
         where: { id: doc.id },
         include: { client: true, project: true }

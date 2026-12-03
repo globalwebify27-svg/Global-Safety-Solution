@@ -88,6 +88,14 @@ export class UsersService {
         esi_applicable: true,
         esi_contribution_type: true,
         esi_contribution_value: true,
+        grade: true,
+        bank_name: true,
+        bank_account_number: true,
+        uan_number: true,
+        salary_components: {
+          where: { deleted_at: null },
+          orderBy: [{ component_type: 'asc' }, { sort_order: 'asc' }, { created_at: 'asc' }],
+        },
         roles: {
           include: {
             role: true,
@@ -124,9 +132,13 @@ export class UsersService {
         esi_contribution_value: data.esi_contribution_value
           ? new Prisma.Decimal(data.esi_contribution_value)
           : (data.esi_contribution_value === null || data.esi_contribution_value === "" ? null : undefined),
-        base_salary: data.base_salary
+        base_salary: data.base_salary !== undefined && data.base_salary !== ''
           ? new Prisma.Decimal(data.base_salary)
           : undefined,
+        grade: data.grade !== undefined ? (data.grade || null) : undefined,
+        bank_name: data.bank_name !== undefined ? (data.bank_name || null) : undefined,
+        bank_account_number: data.bank_account_number !== undefined ? (data.bank_account_number || null) : undefined,
+        uan_number: data.uan_number !== undefined ? (data.uan_number || null) : undefined,
         emergency_contact_name: data.emergency_contact_name || undefined,
         emergency_contact_phone: data.emergency_contact_phone || undefined,
       },
@@ -152,15 +164,37 @@ export class UsersService {
       data.password_hash = await bcrypt.hash('Staff@123', 10);
     }
 
-    const { role_id, pf_contribution_value, esi_contribution_value, ...userData } = data;
+    const { role_id, pf_contribution_value, esi_contribution_value, salary_components, ...userData } = data;
+
+    const validComponents = Array.isArray(salary_components)
+      ? salary_components
+          .filter((c: any) => c && typeof c.name === 'string' && c.name.trim())
+          .map((c: any, index: number) => ({
+            name: c.name.trim(),
+            component_type: String(c.component_type || 'EARNING').toUpperCase() === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING',
+            amount: new Prisma.Decimal(Math.max(0, Number(c.amount || 0))),
+            is_active: c.is_active !== undefined ? Boolean(c.is_active) : true,
+            effective_date: c.effective_date ? new Date(c.effective_date) : null,
+            sort_order: c.sort_order !== undefined ? Number(c.sort_order) : index,
+          }))
+      : [];
+
+    const activeEarningsSum = validComponents
+      .filter((c) => c.component_type === 'EARNING' && c.is_active)
+      .reduce((sum, c) => sum + Number(c.amount), 0);
+
+    const resolvedBaseSalary =
+      validComponents.length > 0
+        ? new Prisma.Decimal(activeEarningsSum)
+        : data.base_salary
+          ? new Prisma.Decimal(data.base_salary)
+          : undefined;
 
     const createdUser = await this.prisma.user.create({
       data: {
         ...userData,
         employee_id: employeeId,
-        base_salary: data.base_salary
-          ? new Prisma.Decimal(data.base_salary)
-          : undefined,
+        base_salary: resolvedBaseSalary,
         pf_contribution_value: pf_contribution_value
           ? new Prisma.Decimal(pf_contribution_value)
           : undefined,
@@ -172,7 +206,16 @@ export class UsersService {
           create: {
             role_id: role_id
           }
-        } : undefined
+        } : undefined,
+        salary_components: validComponents.length > 0 ? {
+          create: validComponents
+        } : undefined,
+      },
+      include: {
+        salary_components: {
+          where: { deleted_at: null },
+          orderBy: [{ component_type: 'asc' }, { sort_order: 'asc' }],
+        },
       },
     });
 

@@ -43,6 +43,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SalaryStructureEditor, SalaryComponentDraft } from "@/components/hr/SalaryStructureEditor";
 
 interface Employee {
   id: string;
@@ -64,6 +65,12 @@ interface Employee {
   esi_number?: string;
   esi_contribution_type?: string;
   esi_contribution_value?: any;
+  grade?: string;
+  bank_name?: string;
+  bank_account_number?: string;
+  uan_number?: string;
+  role?: { id?: string; name?: string };
+  salary_components?: SalaryComponentDraft[];
 }
 
 const PERMISSION_SECTIONS = [
@@ -144,6 +151,11 @@ export default function EmployeesPage() {
   const [openProfile, setOpenProfile] = useState(false);
   const [profileData, setProfileData] = useState<any>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [onboardSalaryComponents, setOnboardSalaryComponents] = useState<SalaryComponentDraft[]>([]);
+  const [openSalaryModal, setOpenSalaryModal] = useState(false);
+  const [salaryModalEmployee, setSalaryModalEmployee] = useState<Employee | null>(null);
+  const [liveSalaryComponents, setLiveSalaryComponents] = useState<SalaryComponentDraft[]>([]);
+  const [loadingSalaryComponents, setLoadingSalaryComponents] = useState(false);
   
   const token = useAuthStore((state) => state.token);
 
@@ -175,6 +187,10 @@ export default function EmployeesPage() {
     esi_number: "",
     esi_contribution_type: "PERCENTAGE",
     esi_contribution_value: "",
+    grade: "",
+    bank_name: "",
+    bank_account_number: "",
+    uan_number: "",
     join_date: new Date().toISOString().split('T')[0]
   });
 
@@ -197,6 +213,10 @@ export default function EmployeesPage() {
     esi_number: "",
     esi_contribution_type: "PERCENTAGE",
     esi_contribution_value: "",
+    grade: "",
+    bank_name: "",
+    bank_account_number: "",
+    uan_number: "",
   });
 
   useEffect(() => {
@@ -290,17 +310,29 @@ export default function EmployeesPage() {
     setSubmitting(true);
 
     try {
+      const payload: any = { ...onboardForm };
+      if (onboardSalaryComponents.length > 0) {
+        payload.salary_components = onboardSalaryComponents.map((c, idx) => ({
+          name: c.name,
+          component_type: c.component_type,
+          amount: Number(c.amount || 0),
+          is_active: c.is_active,
+          effective_date: c.effective_date || null,
+          sort_order: idx,
+        }));
+      }
       const res = await fetch(`${API_BASE_URL}/users`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify(onboardForm)
+        body: JSON.stringify(payload)
       });
 
       if (res.ok) {
         setOpenOnboard(false);
+        setOnboardSalaryComponents([]);
         setOnboardForm({
           name: "", email: "", role_id: "", designation: "", department: "", phone: "", password_hash: "",
           base_salary: "", pan_number: "", aadhar_number: "", address: "",
@@ -313,12 +345,17 @@ export default function EmployeesPage() {
           esi_number: "",
           esi_contribution_type: "PERCENTAGE",
           esi_contribution_value: "",
+          grade: "",
+          bank_name: "",
+          bank_account_number: "",
+          uan_number: "",
           join_date: new Date().toISOString().split('T')[0]
         });
+        toast.success("Employee enrolled successfully!");
         fetchEmployees();
       } else {
         const err = await res.json();
-        alert(err.message || "Failed to onboard staff");
+        toast.error(err.message || "Failed to onboard staff");
       }
     } catch (err) {
       console.error(err);
@@ -374,8 +411,102 @@ export default function EmployeesPage() {
       esi_number: emp.esi_number || "",
       esi_contribution_type: emp.esi_contribution_type || "PERCENTAGE",
       esi_contribution_value: emp.esi_contribution_value?.toString() || "",
+      grade: emp.grade || "",
+      bank_name: emp.bank_name || "",
+      bank_account_number: emp.bank_account_number || "",
+      uan_number: emp.uan_number || "",
     });
     setOpenEditDialog(true);
+  };
+
+  const openSalaryStructure = async (emp: Employee) => {
+    if (!token) return;
+    setSalaryModalEmployee(emp);
+    setOpenSalaryModal(true);
+    setLoadingSalaryComponents(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/hr/employee/${emp.id}/salary-components`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setLiveSalaryComponents(Array.isArray(data.components) ? data.components : []);
+      } else {
+        setLiveSalaryComponents([]);
+      }
+    } catch {
+      setLiveSalaryComponents([]);
+    } finally {
+      setLoadingSalaryComponents(false);
+    }
+  };
+
+  const handleLiveAddComponent = async (item: SalaryComponentDraft) => {
+    if (!token || !salaryModalEmployee) return;
+    const res = await fetch(`${API_BASE_URL}/hr/employee/${salaryModalEmployee.id}/salary-components`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        name: item.name,
+        component_type: item.component_type,
+        amount: item.amount,
+        is_active: item.is_active,
+        effective_date: item.effective_date || null,
+      }),
+    });
+    if (res.ok) {
+      toast.success(`Added ${item.name}`);
+      await openSalaryStructure(salaryModalEmployee);
+      fetchEmployees();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast.error(err.message || "Failed to add component");
+    }
+  };
+
+  const handleLiveUpdateComponent = async (id: string, item: Partial<SalaryComponentDraft>) => {
+    if (!token || !salaryModalEmployee) return;
+    const res = await fetch(`${API_BASE_URL}/hr/salary-components/${id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        name: item.name,
+        component_type: item.component_type,
+        amount: item.amount,
+        is_active: item.is_active,
+        effective_date: item.effective_date,
+      }),
+    });
+    if (res.ok) {
+      toast.success("Salary component updated");
+      await openSalaryStructure(salaryModalEmployee);
+      fetchEmployees();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast.error(err.message || "Failed to update component");
+    }
+  };
+
+  const handleLiveDeleteComponent = async (id: string) => {
+    if (!token || !salaryModalEmployee) return;
+    const res = await fetch(`${API_BASE_URL}/hr/salary-components/${id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      toast.success(data.message || "Component deleted");
+      await openSalaryStructure(salaryModalEmployee);
+      fetchEmployees();
+    } else {
+      toast.error(data.message || "Failed to delete component");
+    }
   };
 
   const openBasicEdit = (emp: any) => {
@@ -630,8 +761,25 @@ export default function EmployeesPage() {
                   return (
                     <div className="grid grid-cols-2 gap-6">
                       <div className="space-y-2">
-                        <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Monthly Base Salary (₹) *</Label>
-                        <Input type="number" required value={onboardForm.base_salary} onChange={(e) => setOnboardForm({...onboardForm, base_salary: e.target.value})} className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500 font-mono" placeholder="45000" />
+                        <Label className="text-xs font-bold uppercase tracking-widest opacity-70">
+                          Monthly Base Salary (₹) {onboardSalaryComponents.length === 0 ? "*" : "(Auto from structure)"}
+                        </Label>
+                        <Input
+                          type="number"
+                          required={onboardSalaryComponents.length === 0}
+                          value={onboardForm.base_salary}
+                          onChange={(e) => setOnboardForm({...onboardForm, base_salary: e.target.value})}
+                          className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500 font-mono"
+                          placeholder={
+                            onboardSalaryComponents.length > 0
+                              ? String(
+                                  onboardSalaryComponents
+                                    .filter((c) => c.component_type === "EARNING" && c.is_active)
+                                    .reduce((s, c) => s + Number(c.amount || 0), 0)
+                                )
+                              : "45000"
+                          }
+                        />
                       </div>
                       <div className="space-y-2">
                         <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Contact Number</Label>
@@ -776,6 +924,48 @@ export default function EmployeesPage() {
                     </div>
                   )}
                 </div>
+
+                {(() => {
+                  const selectedRole = roles.find(r => r.id === onboardForm.role_id);
+                  const isClient = selectedRole && (selectedRole.name === "CLIENT" || selectedRole.name === "CLIENTS");
+                  if (isClient) return null;
+                  return (
+                    <>
+                      <div className="border-t border-border/50 pt-6 space-y-4">
+                        <h4 className="text-sm font-black uppercase tracking-wider text-emerald-600">Banking & Payroll Identifiers</h4>
+                        <div className="grid grid-cols-2 gap-6">
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Grade</Label>
+                            <Input value={onboardForm.grade} onChange={(e) => setOnboardForm({...onboardForm, grade: e.target.value})} className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500" placeholder="e.g. G2 / L4" />
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-widest opacity-70">UAN Number</Label>
+                            <Input value={onboardForm.uan_number} onChange={(e) => setOnboardForm({...onboardForm, uan_number: e.target.value})} className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500 font-mono" placeholder="100123456789" />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-6">
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Bank Name</Label>
+                            <Input value={onboardForm.bank_name} onChange={(e) => setOnboardForm({...onboardForm, bank_name: e.target.value})} className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500" placeholder="e.g. HDFC Bank" />
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Bank Account Number</Label>
+                            <Input value={onboardForm.bank_account_number} onChange={(e) => setOnboardForm({...onboardForm, bank_account_number: e.target.value})} className="h-12 bg-background/50 border-border rounded-xl focus:ring-emerald-500 font-mono" placeholder="Account number" />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="border-t border-border/50 pt-6 space-y-3">
+                        <h4 className="text-sm font-black uppercase tracking-wider text-emerald-600">Salary Structure</h4>
+                        <SalaryStructureEditor
+                          mode="draft"
+                          components={onboardSalaryComponents}
+                          onDraftChange={setOnboardSalaryComponents}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 gap-6 border-t border-border/50 pt-6">
                   <div className="space-y-2">
@@ -933,6 +1123,11 @@ export default function EmployeesPage() {
                         <DropdownMenuItem onClick={() => openEdit(emp)} className="flex items-center gap-3 p-3 rounded-xl cursor-pointer focus:bg-blue-500/10 focus:text-blue-500 font-bold text-sm">
                           <ExternalLink className="w-4 h-4" /> Modify Credentials
                         </DropdownMenuItem>
+                        {emp.role?.name !== 'CLIENT' && emp.role?.name !== 'CLIENTS' && (
+                          <DropdownMenuItem onClick={() => openSalaryStructure(emp)} className="flex items-center gap-3 p-3 rounded-xl cursor-pointer focus:bg-emerald-500/10 focus:text-emerald-600 text-emerald-600 font-bold text-sm">
+                            <Banknote className="w-4 h-4" /> Salary Structure
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem onClick={() => openIndividualPermissions(emp)} className="flex items-center gap-3 p-3 rounded-xl cursor-pointer focus:bg-indigo-500/10 focus:text-indigo-500 text-indigo-600 dark:text-indigo-400 font-bold text-sm">
                           <ShieldCheck className="w-4 h-4" /> Section Permissions Override
                         </DropdownMenuItem>
@@ -987,6 +1182,13 @@ export default function EmployeesPage() {
                        className="bg-indigo-600 hover:bg-indigo-500 text-white border-0 shadow-lg shadow-indigo-500/20 rounded-xl font-black text-[10px] uppercase tracking-widest px-6 h-11 transition-all active:scale-95 flex items-center gap-2"
                      >
                        <ShieldCheck className="w-4 h-4" /> Section Access
+                     </Button>
+                     <Button 
+                       onClick={() => openSalaryStructure(profileData)}
+                       variant="outline"
+                       className="border-emerald-500/30 bg-emerald-500/5 hover:bg-emerald-500/10 text-emerald-600 rounded-xl font-black text-[10px] uppercase tracking-widest px-5 h-11 transition-all active:scale-95 flex items-center gap-2"
+                     >
+                       <Banknote className="w-4 h-4" /> Salary Structure
                      </Button>
                      <Button 
                        onClick={() => {
@@ -1075,10 +1277,22 @@ export default function EmployeesPage() {
                                {profileData.pf_applicable ? `Yes (${profileData.pf_number || 'N/A'}) - ${profileData.pf_contribution_type === 'PERCENTAGE' ? `${profileData.pf_contribution_value}%` : `₹${Number(profileData.pf_contribution_value).toLocaleString()}`}` : 'No'}
                              </span>
                           </div>
-                          <div className="flex justify-between items-center">
+                          <div className="flex justify-between border-b border-border/50 pb-3.5 items-center">
                              <span className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">ESI Status</span>
                              <span className="text-xs font-black text-foreground">
                                {profileData.esi_applicable ? `Yes (${profileData.esi_number || 'N/A'}) - ${profileData.esi_contribution_type === 'PERCENTAGE' ? `${profileData.esi_contribution_value}%` : `₹${Number(profileData.esi_contribution_value).toLocaleString()}`}` : 'No'}
+                             </span>
+                          </div>
+                          <div className="flex justify-between border-b border-border/50 pb-3.5 items-center">
+                             <span className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Grade / UAN</span>
+                             <span className="text-xs font-mono font-black text-foreground">
+                               {profileData.grade || 'N/A'} {profileData.uan_number ? `• UAN ${profileData.uan_number}` : ''}
+                             </span>
+                          </div>
+                          <div className="flex justify-between items-center">
+                             <span className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Bank Account</span>
+                             <span className="text-xs font-mono font-black text-foreground">
+                               {profileData.bank_name ? `${profileData.bank_name} (${profileData.bank_account_number || 'N/A'})` : (profileData.bank_account_number || 'PENDING')}
                              </span>
                           </div>
                         </div>
@@ -1303,6 +1517,28 @@ export default function EmployeesPage() {
               <div className="space-y-2">
                 <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Contact Number</Label>
                 <Input value={editForm.phone} onChange={(e) => setEditForm({...editForm, phone: e.target.value})} className="h-12 bg-background border-border rounded-xl focus:ring-blue-500" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Grade</Label>
+                <Input value={editForm.grade} onChange={(e) => setEditForm({...editForm, grade: e.target.value})} className="h-12 bg-background border-border rounded-xl focus:ring-blue-500" placeholder="e.g. G2" />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest opacity-70">UAN Number</Label>
+                <Input value={editForm.uan_number} onChange={(e) => setEditForm({...editForm, uan_number: e.target.value})} className="h-12 bg-background border-border rounded-xl focus:ring-blue-500 font-mono" placeholder="UAN" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Bank Name</Label>
+                <Input value={editForm.bank_name} onChange={(e) => setEditForm({...editForm, bank_name: e.target.value})} className="h-12 bg-background border-border rounded-xl focus:ring-blue-500" placeholder="Bank Name" />
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Bank Account Number</Label>
+                <Input value={editForm.bank_account_number} onChange={(e) => setEditForm({...editForm, bank_account_number: e.target.value})} className="h-12 bg-background border-border rounded-xl focus:ring-blue-500 font-mono" placeholder="Account Number" />
               </div>
             </div>
 
@@ -1621,6 +1857,44 @@ export default function EmployeesPage() {
               </Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Salary Structure Management Dialog */}
+      <Dialog open={openSalaryModal} onOpenChange={setOpenSalaryModal}>
+        <DialogContent className="sm:max-w-[780px] bg-card border-border text-foreground rounded-[2rem] shadow-2xl p-8 max-h-[90vh] overflow-y-auto scrollbar-hide">
+          <DialogHeader>
+            <DialogTitle className="text-2xl font-black flex items-center gap-2.5">
+              <Banknote className="w-6 h-6 text-emerald-600" /> Salary Structure
+            </DialogTitle>
+            <DialogDescription className="text-xs font-medium">
+              Configure independent Earnings and Deductions for{" "}
+              <span className="font-bold text-foreground">{salaryModalEmployee?.name}</span>{" "}
+              ({salaryModalEmployee?.employee_id || "Staff"}). Components already referenced by historical payroll snapshots are soft-archived rather than hard-deleted.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="mt-4">
+            <SalaryStructureEditor
+              mode="live"
+              components={liveSalaryComponents}
+              loading={loadingSalaryComponents}
+              onLiveAdd={handleLiveAddComponent}
+              onLiveUpdate={handleLiveUpdateComponent}
+              onLiveDelete={handleLiveDeleteComponent}
+            />
+          </div>
+
+          <DialogFooter className="pt-4 border-t border-border/50">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setOpenSalaryModal(false)}
+              className="rounded-xl font-bold text-xs"
+            >
+              Close
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

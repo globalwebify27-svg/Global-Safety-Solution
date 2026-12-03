@@ -14,12 +14,26 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getPersistentUploadsDir } from '../common/utils/storage-utils';
+import { SettingsService } from '../settings/settings.service';
+import { LocalStorageService } from '../common/services/local-storage.service';
+
+export interface CertificateAssetSnapshot {
+  competent_person_name: string | null;
+  competent_person_designation: string | null;
+  signature_url: string | null;
+  stamp_url: string | null;
+  config_version: string;
+}
 
 @Injectable()
 export class CertificatesService {
   private readonly certStorageDirs: string[];
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly settingsService: SettingsService,
+    private readonly localStorageService: LocalStorageService,
+  ) {
     const uploadDir = getPersistentUploadsDir();
     const certDir = path.join(uploadDir, 'certificates');
 
@@ -35,6 +49,76 @@ export class CertificatesService {
         // Ignore permission errors (e.g. Hostinger path on local dev)
       }
     }
+  }
+
+  /**
+   * Captures the active certificate configuration from Settings at issuance time
+   * so each generated certificate holds an immutable snapshot of its signature & stamp.
+   */
+  async getActiveCertificateConfigSnapshot(): Promise<CertificateAssetSnapshot> {
+    const cfg = await this.settingsService.getCertificateConfiguration();
+    const hasCustomAssets = Boolean(cfg.signature_url || cfg.stamp_url);
+    return {
+      competent_person_name: cfg.competent_person_name || null,
+      competent_person_designation: cfg.designation || 'Competent Person',
+      signature_url: cfg.signature_url || null,
+      stamp_url: cfg.stamp_url || null,
+      config_version: hasCustomAssets ? (cfg.config_version || 'CUSTOM') : 'LEGACY_DEFAULT',
+    };
+  }
+
+  private loadLegacyCombinedAsset(): Buffer | null {
+    const candidates = [
+      path.join(__dirname, 'assets', 'gss-stamp-signature.png'),
+      path.join(__dirname, '..', 'assets', 'gss-stamp-signature.png'),
+      path.join(process.cwd(), 'apps/backend/src/assets/gss-stamp-signature.png'),
+      path.join(process.cwd(), 'src/assets/gss-stamp-signature.png'),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate)) {
+          return fs.readFileSync(candidate);
+        }
+      } catch {
+        // try next path
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Resolves image buffers strictly from a Certificate's own snapshotted URLs.
+   * Never reads SystemSetting dynamically for already-issued certificates.
+   */
+  resolveCertificateAssetBuffers(snapshot: {
+    signature_url?: string | null;
+    stamp_url?: string | null;
+    config_version?: string | null;
+  }): {
+    signatureBuffer: Buffer | null;
+    stampBuffer: Buffer | null;
+    legacyCombinedBuffer: Buffer | null;
+  } {
+    const signatureBuffer = snapshot.signature_url
+      ? this.localStorageService.readStoredAssetBuffer(snapshot.signature_url)
+      : null;
+    const stampBuffer = snapshot.stamp_url
+      ? this.localStorageService.readStoredAssetBuffer(snapshot.stamp_url)
+      : null;
+
+    if (!snapshot.signature_url && !snapshot.stamp_url) {
+      return {
+        signatureBuffer: null,
+        stampBuffer: null,
+        legacyCombinedBuffer: this.loadLegacyCombinedAsset(),
+      };
+    }
+
+    return {
+      signatureBuffer,
+      stampBuffer,
+      legacyCombinedBuffer: null,
+    };
   }
 
   // =====================================================================
@@ -165,10 +249,21 @@ export class CertificatesService {
     }
   }
 
+  /**
+   * Regenerates and persists a certificate PDF strictly using the snapshot fields
+   * stored on that Certificate record (never pulling newer Settings assets).
+   */
+  async regeneratePdfFromSnapshot(id: string): Promise<Buffer> {
+    const buffer = await this.generatePdfForCertificate(id);
+    await this.persistPdfBuffer(id, buffer);
+    return buffer;
+  }
+
   async create(createCertificateDto: CreateCertificateDto) {
     const { issue_date, validity_period, metadata, ...rest } = createCertificateDto;
     const issueDate = new Date(issue_date);
     const expiryDate = computeExpiryDate(issueDate, validity_period);
+    const assetSnapshot = await this.getActiveCertificateConfigSnapshot();
 
     let metaObj: any = {};
     if (metadata) {
@@ -211,7 +306,7 @@ export class CertificatesService {
       }
     }
 
-    return await this.prisma.$transaction(async (tx) => {
+    const created = await this.prisma.$transaction(async (tx) => {
       let cert: any;
       try {
         cert = await tx.certificate.create({
@@ -221,6 +316,11 @@ export class CertificatesService {
             expiry_date: expiryDate,
             validity_period,
             metadata: metadataStr,
+            competent_person_name: assetSnapshot.competent_person_name,
+            competent_person_designation: assetSnapshot.competent_person_designation,
+            signature_url: assetSnapshot.signature_url,
+            stamp_url: assetSnapshot.stamp_url,
+            config_version: assetSnapshot.config_version,
           },
           include: {
             inspection: {
@@ -241,6 +341,15 @@ export class CertificatesService {
       await this.syncCertificateToVault(cert, tx);
       return cert;
     });
+
+    // Eagerly generate and persist the immutable PDF immediately upon issuance
+    try {
+      await this.getOrGeneratePdf(created.id);
+    } catch (pdfErr: any) {
+      console.warn(`[CertCreate] Deferred PDF persistence for ${created.id}:`, pdfErr?.message);
+    }
+
+    return created;
   }
 
   private async syncCertificateToVault(certificate: any, txClient?: any) {
@@ -548,26 +657,15 @@ export class CertificatesService {
       console.error('[Certificate] Failed to load logo:', err);
     }
 
-    // Stamp and signature loading
-    let stampSigBuffer: Buffer | null = null;
-    try {
-      // Primary path: __dirname resolves to dist/ in production and src/ in dev.
-      // With nest-cli.json assets config, the file is copied to dist/assets/ during build.
-      const stampPath = path.join(__dirname, 'assets', 'gss-stamp-signature.png');
-      if (fs.existsSync(stampPath)) {
-        stampSigBuffer = fs.readFileSync(stampPath);
-      } else {
-        // Fallback for development when __dirname is src/certificates/
-        const devFallback = path.join(__dirname, '..', 'assets', 'gss-stamp-signature.png');
-        if (fs.existsSync(devFallback)) {
-          stampSigBuffer = fs.readFileSync(devFallback);
-        } else {
-          console.warn(`[Certificate] Stamp/signature asset not found. Checked:\n  - ${stampPath}\n  - ${devFallback}`);
-        }
-      }
-    } catch (err) {
-      console.error('[Certificate] Failed to load stamp and signature:', err);
-    }
+    // Stamp and signature loading strictly from this Certificate's immutable snapshot
+    const {
+      signatureBuffer,
+      stampBuffer,
+      legacyCombinedBuffer,
+    } = this.resolveCertificateAssetBuffers(certificate);
+    const competentPersonName = (certificate as any).competent_person_name || '';
+    const competentPersonDesignation =
+      (certificate as any).competent_person_designation || 'Competent Person';
 
     const _PDFDocument = require('pdfkit');
     const PDFDocument = _PDFDocument.default || _PDFDocument;
@@ -820,15 +918,30 @@ export class CertificatesService {
         doc.fontSize(5.5).fillColor('#475569').text('SCAN TO VERIFY', 460, sigY + 52, { align: 'center', width: 50 });
       }
 
-      // Stamp and Signature
-      if (stampSigBuffer) {
-        doc.image(stampSigBuffer, 260, sigY - 20, { width: 120, height: 50 });
+      // Stamp and Signature (independent snapshotted assets or legacy combined asset)
+      if (stampBuffer || signatureBuffer) {
+        if (stampBuffer && signatureBuffer) {
+          doc.image(stampBuffer, 232, sigY - 24, { fit: [64, 50], align: 'center', valign: 'bottom' });
+          doc.image(signatureBuffer, 304, sigY - 22, { fit: [104, 48], align: 'center', valign: 'bottom' });
+        } else if (stampBuffer) {
+          doc.image(stampBuffer, 285, sigY - 24, { fit: [70, 50], align: 'center', valign: 'bottom' });
+        } else if (signatureBuffer) {
+          doc.image(signatureBuffer, 265, sigY - 22, { fit: [110, 48], align: 'center', valign: 'bottom' });
+        }
+      } else if (legacyCombinedBuffer) {
+        doc.image(legacyCombinedBuffer, 260, sigY - 20, { width: 120, height: 50 });
       }
 
-      // Signature line
+      // Signature line & Competent Person metadata
       doc.moveTo(220, sigY + 30).lineTo(420, sigY + 30).lineWidth(0.5).stroke(primaryColor);
-      doc.font('Helvetica-Bold').fontSize(8).fillColor(primaryColor).text('Competent Person', 220, sigY + 34, { align: 'center', width: 200 });
-      doc.fontSize(7).text('Global Safety Solution', 220, sigY + 44, { align: 'center', width: 200 });
+      if (competentPersonName) {
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(primaryColor).text(competentPersonName, 220, sigY + 32, { align: 'center', width: 200 });
+        doc.font('Helvetica-Bold').fontSize(7).fillColor(primaryColor).text(competentPersonDesignation, 220, sigY + 41, { align: 'center', width: 200 });
+        doc.font('Helvetica').fontSize(6.5).text('Global Safety Solution', 220, sigY + 50, { align: 'center', width: 200 });
+      } else {
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(primaryColor).text(competentPersonDesignation, 220, sigY + 34, { align: 'center', width: 200 });
+        doc.fontSize(7).text('Global Safety Solution', 220, sigY + 44, { align: 'center', width: 200 });
+      }
 
       // Competency footer
       const drawCompetencyFooter = (startY: number, competencyNo: string) => {

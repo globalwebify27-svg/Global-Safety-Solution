@@ -16,23 +16,28 @@ import {
   UpdateCertificateDto,
 } from './dto/create-certificate.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import { Permissions } from '../auth/decorators/permissions.decorator';
 
 @Controller('certificates')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 export class CertificatesController {
   constructor(private readonly certificatesService: CertificatesService) {}
 
   @Post()
+  @Permissions('MANAGE_INSPECTIONS', 'CREATE_DOCUMENT')
   create(@Body() createCertificateDto: CreateCertificateDto) {
     return this.certificatesService.create(createCertificateDto);
   }
 
   @Get()
+  @Permissions('READ_DOCUMENT', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
   findAll() {
     return this.certificatesService.findAll();
   }
 
   @Get('item/:itemId')
+  @Permissions('READ_DOCUMENT', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
   async findByItem(@Param('itemId') itemId: string) {
     const cert = await this.certificatesService.findByItem(itemId);
     if (!cert) {
@@ -42,11 +47,13 @@ export class CertificatesController {
   }
 
   @Get(':id')
+  @Permissions('READ_DOCUMENT', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
   findOne(@Param('id') id: string) {
     return this.certificatesService.findOne(id);
   }
 
   @Get(':id/pdf')
+  @Permissions('READ_DOCUMENT', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
   async downloadPdf(
     @Param('id') id: string,
     @Query('view') view: string,
@@ -72,6 +79,7 @@ export class CertificatesController {
   }
 
   @Patch(':id')
+  @Permissions('MANAGE_INSPECTIONS', 'UPDATE_DOCUMENT')
   update(
     @Param('id') id: string,
     @Body() updateCertificateDto: UpdateCertificateDto,
@@ -80,6 +88,7 @@ export class CertificatesController {
   }
 
   @Delete(':id')
+  @Permissions('MANAGE_INSPECTIONS', 'DELETE_DOCUMENT')
   remove(@Param('id') id: string) {
     return this.certificatesService.remove(id);
   }
