@@ -21,6 +21,7 @@ export class EmailQueueService {
     recipient: string;
     subject: string;
     bodyHtml: string;
+    bodyText?: string;
     module: string;
     templateCode?: string;
     scheduledFor?: Date;
@@ -68,6 +69,9 @@ export class EmailQueueService {
         status: isScheduled ? 'SCHEDULED' : 'PENDING',
         scheduled_for: data.scheduledFor || null,
         body_html: data.bodyHtml,
+        body_text:
+          data.bodyText ||
+          (data.bodyHtml ? data.bodyHtml.replace(/<[^>]*>?/gm, ' ').replace(/\s+/g, ' ').trim() : null),
         attachments: data.attachments ? JSON.stringify(data.attachments) : null,
       },
     });
@@ -122,6 +126,9 @@ export class EmailQueueService {
         to: logRecord.recipient,
         subject: logRecord.subject,
         html: logRecord.body_html || '<p>No content</p>',
+        text:
+          (logRecord as any).body_text ||
+          (logRecord.body_html ? logRecord.body_html.replace(/<[^>]*>?/gm, ' ').replace(/\s+/g, ' ').trim() : undefined),
         attachments,
       });
 

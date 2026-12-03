@@ -62,10 +62,14 @@ export default function EmailManagementPage() {
   const [templates, setTemplates] = useState<any[]>([]);
   const [editingTemplate, setEditingTemplate] = useState<any | null>(null);
 
-  // Preview Modal State
+  // Preview & Template Action State
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [previewData, setPreviewData] = useState<any | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"desktop" | "mobile" | "text">("desktop");
+  const [templateTestRecipient, setTemplateTestRecipient] = useState("");
+  const [sendingTemplateTest, setSendingTemplateTest] = useState(false);
+  const [restoringDefault, setRestoringDefault] = useState(false);
 
   // 3. Email Branding State
   const [branding, setBranding] = useState({
@@ -329,8 +333,9 @@ export default function EmailManagementPage() {
   };
 
   // --- HANDLERS ---
-  const handlePreviewTemplate = async (tpl: any) => {
+  const handlePreviewTemplate = async (tpl: any, isDraft: boolean = false) => {
     setPreviewLoading(true);
+    setPreviewMode("desktop");
     setPreviewModalOpen(true);
     try {
       const res = await fetch(`${API_BASE_URL}/email-management/templates/preview`, {
@@ -339,7 +344,11 @@ export default function EmailManagementPage() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ code: tpl.code, id: tpl.id }),
+        body: JSON.stringify({
+          code: tpl.code,
+          id: tpl.id,
+          ...(isDraft ? { draftTemplate: tpl } : {}),
+        }),
       });
 
       if (res.ok) {
@@ -351,6 +360,66 @@ export default function EmailManagementPage() {
       toast.error("Error connecting to template preview engine");
     } finally {
       setPreviewLoading(false);
+    }
+  };
+
+  const handleRestoreDefaultTemplate = async (tpl: any) => {
+    if (!tpl?.id && !tpl?.code) return;
+    if (!confirm(`Restore "${tpl.name || tpl.code}" back to its factory default template? Custom edits will be reset.`)) {
+      return;
+    }
+    setRestoringDefault(true);
+    try {
+      const key = encodeURIComponent(tpl.id || tpl.code);
+      const res = await fetch(`${API_BASE_URL}/email-management/templates/${key}/restore-default`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success("Template restored to factory default!");
+        setEditingTemplate(data);
+        fetchAllData();
+      } else {
+        toast.error(data.message || "Could not restore default template.");
+      }
+    } catch {
+      toast.error("Network error restoring default template.");
+    } finally {
+      setRestoringDefault(false);
+    }
+  };
+
+  const handleSendTemplateTest = async (tpl: any, isDraft: boolean = false) => {
+    const recipient = templateTestRecipient.trim() || testRecipient.trim();
+    if (!recipient || !recipient.includes("@")) {
+      toast.error("Enter a valid test recipient email address.");
+      return;
+    }
+    setSendingTemplateTest(true);
+    try {
+      const key = encodeURIComponent(tpl?.id || tpl?.code || "QUOTATION_PROPOSAL");
+      const res = await fetch(`${API_BASE_URL}/email-management/templates/${key}/send-test`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          recipient,
+          ...(isDraft ? { draftTemplate: tpl } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        toast.success(`Test email dispatched to ${recipient}! Check Gmail desktop & mobile.`);
+      } else {
+        toast.error(data.message || "Failed to send template test email.");
+      }
+    } catch {
+      toast.error("Network error sending template test email.");
+    } finally {
+      setSendingTemplateTest(false);
     }
   };
 
@@ -834,8 +903,21 @@ export default function EmailManagementPage() {
                   name: "New Custom Template",
                   code: "CUSTOM_EVENT",
                   subject: "Template Subject Placeholder",
-                  body_html: "<p>Write rich text email body here...</p>",
-                  variables: JSON.stringify(["{client_name}", "{company_name}"]),
+                  preview_text: "",
+                  header_title: "{{company_name}}",
+                  custom_logo_url: "",
+                  heading: "Official Notification",
+                  body_html: "<p style=\"margin:0 0 12px 0;\">Dear <strong>{{client_name}}</strong>,</p><p style=\"margin:0;\">Write email body here...</p>",
+                  button_text: "",
+                  button_url: "",
+                  footer_text: "Copyright 2026 Global Safety Solution. All rights reserved.",
+                  contact_info: "",
+                  bg_color: "#f1f5f9",
+                  card_color: "#ffffff",
+                  header_bg_color: "#0f172a",
+                  text_color: "#334155",
+                  accent_color: "#2563eb",
+                  variables: JSON.stringify(["{{client_name}}", "{{company_name}}"]),
                   is_active: true,
                 })
               }
@@ -846,47 +928,119 @@ export default function EmailManagementPage() {
           </div>
 
           {editingTemplate ? (
-            <div className="bg-card border border-border rounded-3xl p-8 space-y-6 shadow-xs">
-              <div className="flex items-center justify-between border-b border-border pb-4">
-                <h4 className="text-lg font-bold">Edit Email Template</h4>
-                <Button variant="ghost" onClick={() => setEditingTemplate(null)}>
-                  Cancel
-                </Button>
+            <div className="bg-card border border-border rounded-3xl p-6 sm:p-8 space-y-6 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+                <div>
+                  <h4 className="text-lg font-bold">Full Email Template Editor</h4>
+                  <p className="text-xs text-muted-foreground">
+                    All visible blocks are editable per template and compiled into Gmail-safe table HTML + plain text.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!String(editingTemplate.id || "").startsWith("new-") && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={restoringDefault}
+                      onClick={() => handleRestoreDefaultTemplate(editingTemplate)}
+                      className="rounded-xl text-xs font-bold text-amber-600 border-amber-500/30 hover:bg-amber-500/10"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                      {restoringDefault ? "Restoring..." : "Restore Default"}
+                    </Button>
+                  )}
+                  <Button variant="ghost" onClick={() => setEditingTemplate(null)}>
+                    Cancel
+                  </Button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {(String(editingTemplate.custom_logo_url || "").startsWith("data:") ||
+                /localhost|127\.0\.0\.1/i.test(String(editingTemplate.custom_logo_url || ""))) && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2.5 text-xs text-amber-600 dark:text-amber-400 font-semibold">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    Gmail strips base64 data URIs and cannot fetch localhost images. Use a public HTTPS logo URL for live email delivery.
+                  </span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div className="space-y-2">
                   <label className="text-xs font-bold text-muted-foreground uppercase">
                     Template Name
                   </label>
                   <Input
-                    value={editingTemplate.name}
+                    value={editingTemplate.name || ""}
                     onChange={(e) => setEditingTemplate({ ...editingTemplate, name: e.target.value })}
                   />
                 </div>
                 <div className="space-y-2">
                   <label className="text-xs font-bold text-muted-foreground uppercase">Template Code</label>
                   <Input
-                    value={editingTemplate.code}
+                    value={editingTemplate.code || ""}
                     onChange={(e) => setEditingTemplate({ ...editingTemplate, code: e.target.value })}
                   />
                 </div>
-                <div className="col-span-full space-y-2">
+                <div className="space-y-2">
                   <label className="text-xs font-bold text-muted-foreground uppercase">
                     Subject Line
                   </label>
                   <Input
-                    value={editingTemplate.subject}
+                    value={editingTemplate.subject || ""}
                     onChange={(e) => setEditingTemplate({ ...editingTemplate, subject: e.target.value })}
                   />
                 </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Preview / Preheader Text
+                  </label>
+                  <Input
+                    value={editingTemplate.preview_text || ""}
+                    placeholder="Short inbox preview snippet shown in Gmail"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, preview_text: e.target.value })}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Header Title
+                  </label>
+                  <Input
+                    value={editingTemplate.header_title || ""}
+                    placeholder="{{company_name}}"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, header_title: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Custom Logo URL (Optional, Public HTTPS)
+                  </label>
+                  <Input
+                    value={editingTemplate.custom_logo_url || ""}
+                    placeholder="https://yourdomain.com/logo.png (leave blank for global branding)"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, custom_logo_url: e.target.value })}
+                  />
+                </div>
+
+                <div className="col-span-full space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Email Body Heading
+                  </label>
+                  <Input
+                    value={editingTemplate.heading || ""}
+                    placeholder="Main heading rendered at top of email card"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, heading: e.target.value })}
+                  />
+                </div>
+
                 <div className="col-span-full space-y-2">
                   <div className="flex justify-between items-center">
                     <label className="text-xs font-bold text-muted-foreground uppercase">
-                      HTML / Rich Text Body
+                      Email Body (HTML / Rich Content)
                     </label>
                     <span className="text-[11px] text-muted-foreground font-medium">
-                      Click variable tag to insert into template body
+                      Click variable tag to insert into body
                     </span>
                   </div>
 
@@ -896,10 +1050,16 @@ export default function EmailManagementPage() {
                       "{{client_name}}",
                       "{{quotation_number}}",
                       "{{invoice_number}}",
+                      "{{certificate_name}}",
                       "{{certificate_number}}",
                       "{{engineer_name}}",
+                      "{{task_title}}",
+                      "{{project_name}}",
                       "{{amount}}",
                       "{{expiry_date}}",
+                      "{{due_date}}",
+                      "{{acceptance_link}}",
+                      "{{setup_password_link}}",
                       "{{company_name}}",
                     ].map((tag) => (
                       <button
@@ -920,24 +1080,137 @@ export default function EmailManagementPage() {
 
                   <textarea
                     rows={8}
-                    value={editingTemplate.body_html}
+                    value={editingTemplate.body_html || ""}
                     onChange={(e) => setEditingTemplate({ ...editingTemplate, body_html: e.target.value })}
                     className="w-full p-4 rounded-xl border border-border bg-background text-sm font-mono text-foreground outline-none focus:ring-2 focus:ring-primary/20"
                   />
                 </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    CTA Button Text (Optional)
+                  </label>
+                  <Input
+                    value={editingTemplate.button_text || ""}
+                    placeholder="e.g. Review & Accept Proposal"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, button_text: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    CTA Button URL (Optional)
+                  </label>
+                  <Input
+                    value={editingTemplate.button_url || ""}
+                    placeholder="e.g. {{acceptance_link}} or https://..."
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, button_url: e.target.value })}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Contact Info Line
+                  </label>
+                  <Input
+                    value={editingTemplate.contact_info || ""}
+                    placeholder="support@globalsafetysolution.in"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, contact_info: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Status
+                  </label>
+                  <select
+                    value={editingTemplate.is_active !== false ? "true" : "false"}
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, is_active: e.target.value === "true" })}
+                    className="w-full h-10 px-3 bg-background border border-border rounded-lg text-sm"
+                  >
+                    <option value="true">Active</option>
+                    <option value="false">Inactive</option>
+                  </select>
+                </div>
+
+                <div className="col-span-full space-y-2">
+                  <label className="text-xs font-bold text-muted-foreground uppercase">
+                    Footer Legal / Copyright Text
+                  </label>
+                  <Input
+                    value={editingTemplate.footer_text || ""}
+                    placeholder="Leave blank to use global branding footer"
+                    onChange={(e) => setEditingTemplate({ ...editingTemplate, footer_text: e.target.value })}
+                  />
+                </div>
+
+                {/* Color Styling Controls */}
+                <div className="col-span-full p-4 rounded-2xl bg-muted/20 border border-border grid grid-cols-2 sm:grid-cols-5 gap-4">
+                  {[
+                    { key: "header_bg_color", label: "Header Bg", fallback: "#0f172a" },
+                    { key: "bg_color", label: "Page Bg", fallback: "#f1f5f9" },
+                    { key: "card_color", label: "Card Bg", fallback: "#ffffff" },
+                    { key: "text_color", label: "Body Text", fallback: "#334155" },
+                    { key: "accent_color", label: "Accent / CTA", fallback: "#2563eb" },
+                  ].map((c) => (
+                    <div key={c.key} className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-muted-foreground uppercase block">
+                        {c.label}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={editingTemplate[c.key] || c.fallback}
+                          onChange={(e) =>
+                            setEditingTemplate({ ...editingTemplate, [c.key]: e.target.value })
+                          }
+                          className="w-8 h-8 rounded cursor-pointer border border-border bg-transparent p-0"
+                        />
+                        <Input
+                          value={editingTemplate[c.key] || c.fallback}
+                          onChange={(e) =>
+                            setEditingTemplate({ ...editingTemplate, [c.key]: e.target.value })
+                          }
+                          className="h-8 text-xs font-mono px-2"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-border">
-                <Button
-                  variant="outline"
-                  onClick={() => handlePreviewTemplate(editingTemplate)}
-                  className="font-bold rounded-xl bg-card border-border"
-                >
-                  <Eye className="w-4 h-4 mr-2" /> Live Preview
-                </Button>
-                <Button onClick={handleSaveTemplate} className="font-bold rounded-xl px-6">
-                  <Save className="w-4 h-4 mr-2" /> Save Template
-                </Button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-border">
+                <div className="flex items-center gap-2 flex-1 max-w-md">
+                  <Input
+                    type="email"
+                    value={templateTestRecipient}
+                    onChange={(e) => setTemplateTestRecipient(e.target.value)}
+                    placeholder="Test recipient email (e.g. yourname@gmail.com)"
+                    className="h-10 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={sendingTemplateTest}
+                    onClick={() => handleSendTemplateTest(editingTemplate, true)}
+                    className="rounded-xl text-xs font-bold shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5 mr-1.5" />
+                    {sendingTemplateTest ? "Sending..." : "Send Test"}
+                  </Button>
+                </div>
+
+                <div className="flex items-center gap-3 justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handlePreviewTemplate(editingTemplate, true)}
+                    className="font-bold rounded-xl bg-card border-border"
+                  >
+                    <Eye className="w-4 h-4 mr-2" /> Live Preview
+                  </Button>
+                  <Button onClick={handleSaveTemplate} className="font-bold rounded-xl px-6">
+                    <Save className="w-4 h-4 mr-2" /> Save Template
+                  </Button>
+                </div>
               </div>
             </div>
           ) : (
@@ -948,13 +1221,13 @@ export default function EmailManagementPage() {
                   className="bg-card border border-border rounded-3xl p-6 shadow-xs flex flex-col justify-between space-y-4 hover:border-primary/40 transition-all card-lift"
                 >
                   <div className="space-y-3">
-                    <div className="flex justify-between items-start">
-                      <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                    <div className="flex justify-between items-start gap-2">
+                      <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 truncate max-w-[190px]">
                         {tpl.code}
                       </span>
                       <span
                         className={cn(
-                          "px-2 py-0.5 rounded-full text-[9px] font-black uppercase",
+                          "px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0",
                           tpl.is_active
                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                             : "bg-muted text-muted-foreground"
@@ -968,13 +1241,18 @@ export default function EmailManagementPage() {
                     <p className="text-xs text-muted-foreground line-clamp-2 font-medium">
                       Subject: {tpl.subject}
                     </p>
+                    {tpl.heading && (
+                      <p className="text-[11px] text-muted-foreground truncate">
+                        Heading: {tpl.heading}
+                      </p>
+                    )}
                   </div>
 
                   <div className="pt-4 border-t border-border flex justify-end gap-2">
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => handlePreviewTemplate(tpl)}
+                      onClick={() => handlePreviewTemplate(tpl, false)}
                       className="rounded-xl font-bold bg-card border-border"
                     >
                       <Eye className="w-3.5 h-3.5 mr-1" /> Preview
@@ -998,9 +1276,9 @@ export default function EmailManagementPage() {
       {/* TEMPLATE LIVE PREVIEW MODAL */}
       {previewModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-card border border-border rounded-3xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+          <div className="bg-card border border-border rounded-3xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
             {/* Modal Header */}
-            <div className="p-6 border-b border-border flex justify-between items-center">
+            <div className="p-5 sm:p-6 border-b border-border flex flex-wrap justify-between items-center gap-3">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-blue-500/10 text-blue-500 rounded-xl">
                   <Eye className="w-5 h-5" />
@@ -1015,18 +1293,46 @@ export default function EmailManagementPage() {
                 </div>
               </div>
 
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setPreviewModalOpen(false)}
-                className="rounded-full w-8 h-8 p-0"
-              >
-                <XCircle className="w-5 h-5 text-muted-foreground hover:text-foreground" />
-              </Button>
+              <div className="flex items-center gap-2">
+                {(["desktop", "mobile", "text"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setPreviewMode(mode)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-bold capitalize border",
+                      previewMode === mode
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background text-muted-foreground border-border",
+                    )}
+                  >
+                    {mode === "desktop" ? "Desktop (600px)" : mode === "mobile" ? "Mobile (375px)" : "Plain Text"}
+                  </button>
+                ))}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPreviewModalOpen(false)}
+                  className="rounded-full w-8 h-8 p-0 ml-1"
+                >
+                  <XCircle className="w-5 h-5 text-muted-foreground hover:text-foreground" />
+                </Button>
+              </div>
             </div>
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-4 flex-1">
+              {Array.isArray(previewData?.gmailWarnings) && previewData.gmailWarnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-1 text-xs text-amber-600 dark:text-amber-400">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4" /> Gmail Compatibility Notice:
+                  </div>
+                  {previewData.gmailWarnings.map((w: string, i: number) => (
+                    <div key={i} className="pl-5">• {w}</div>
+                  ))}
+                </div>
+              )}
+
               <div className="p-4 bg-muted/40 rounded-2xl border border-border space-y-1 text-sm">
                 <p className="text-xs font-bold text-muted-foreground uppercase">Subject Line:</p>
                 <p className="font-bold text-foreground text-base">
@@ -1034,17 +1340,24 @@ export default function EmailManagementPage() {
                 </p>
               </div>
 
-              <div className="border border-border rounded-2xl overflow-hidden bg-white min-h-[400px]">
+              <div className="border border-border rounded-2xl overflow-hidden bg-slate-100 min-h-[400px] flex justify-center p-2">
                 {previewLoading ? (
                   <div className="h-[400px] flex items-center justify-center text-muted-foreground text-sm font-medium">
                     <RefreshCw className="w-6 h-6 animate-spin mr-2" />
-                    Compiling live template & layout...
+                    Compiling Gmail-safe HTML &amp; plain-text fallback...
                   </div>
+                ) : previewMode === "text" ? (
+                  <pre className="w-full p-5 text-xs font-mono text-slate-800 whitespace-pre-wrap bg-white rounded-xl overflow-auto">
+                    {previewData?.text || "No plain text generated"}
+                  </pre>
                 ) : (
                   <iframe
                     title="Template Live Preview"
                     srcDoc={previewData?.html || "<p>No preview data</p>"}
-                    className="w-full h-[500px] border-0"
+                    className={cn(
+                      "h-[500px] border-0 bg-white rounded-xl shadow-sm transition-all",
+                      previewMode === "mobile" ? "w-[375px]" : "w-full",
+                    )}
                   />
                 )}
               </div>
@@ -1072,6 +1385,20 @@ export default function EmailManagementPage() {
               Set default company details, header logo, and social media signatures injected into outgoing emails.
             </p>
           </div>
+
+          {(branding.company_logo_url?.trim().startsWith("data:") ||
+            branding.company_logo_url?.includes("localhost") ||
+            branding.company_logo_url?.includes("127.0.0.1") ||
+            branding.company_logo_url?.trim().startsWith("/")) && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/90 dark:bg-amber-950/30 dark:border-amber-700 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+              <p className="font-semibold">Gmail Image Compatibility Warning</p>
+              <p className="mt-0.5 text-amber-800 dark:text-amber-300">
+                Your Company Logo URL uses a <code>data:</code> URI, localhost address, or relative path. Gmail strips
+                inline data URIs and cannot fetch private/relative URLs. Use a publicly accessible{" "}
+                <code>https://</code> image URL so your brand logo renders in recipients&apos; inboxes.
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-2">

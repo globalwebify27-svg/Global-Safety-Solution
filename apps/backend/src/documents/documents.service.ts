@@ -1744,7 +1744,7 @@ export class DocumentsService {
     }
 
     const result = await this.templateEngine.sendTemplatedEmail({
-      templateCode: 'CERTIFICATE_EXPIRING',
+      templateCode: 'CERTIFICATE_EXPIRING_15',
       to: targetEmail,
       context: {
         client_name: doc.client?.name || 'Valued Client',

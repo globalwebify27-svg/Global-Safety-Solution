@@ -141,7 +141,7 @@ export class TasksService {
     if (!targetEmail) throw new BadRequestException('Assigned engineer email is missing.');
 
     const result = await this.templateEngine.sendTemplatedEmail({
-      templateCode: 'TASK_ASSIGNED',
+      templateCode: 'ENGINEER_TASK_ASSIGNMENT',
       to: targetEmail,
       context: {
         engineer_name: task.assignee?.name || 'Assigned Technician',

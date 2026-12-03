@@ -57,9 +57,30 @@ export class EmailManagementController {
 
   @Post('templates/preview')
   @Permissions('MANAGE_SYSTEM')
-  previewTemplate(@Body() body: { id?: string; code?: string; context?: any }) {
-    const key = body.id || body.code || 'QUOTATION_CREATED';
-    return this.templateEngine.renderPreview(key, body.context);
+  previewTemplate(@Body() body: { id?: string; code?: string; context?: any; draftTemplate?: any }) {
+    const key = body.id || body.code || 'QUOTATION_PROPOSAL';
+    const ctx = body.draftTemplate
+      ? { ...(body.context || {}), __draftTemplate: body.draftTemplate }
+      : body.context;
+    return this.templateEngine.renderPreview(key, ctx);
+  }
+
+  @Post('templates/:id/restore-default')
+  @Permissions('MANAGE_SYSTEM')
+  restoreDefaultTemplate(@Param('id') id: string) {
+    return this.emailService.restoreDefaultTemplate(id);
+  }
+
+  @Post('templates/:id/send-test')
+  @Permissions('MANAGE_SYSTEM')
+  sendTestEmailForTemplate(
+    @Param('id') id: string,
+    @Body() body: { recipient: string; context?: any; draftTemplate?: any },
+  ) {
+    const ctx = body.draftTemplate
+      ? { ...(body.context || {}), __draftTemplate: body.draftTemplate }
+      : body.context;
+    return this.emailService.sendTestEmailForTemplate(id, body.recipient, ctx);
   }
 
   @Post('templates')

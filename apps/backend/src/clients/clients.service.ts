@@ -247,7 +247,8 @@ export class ClientsService {
     if (!targetEmail) throw new BadRequestException('Client email address is missing.');
 
     const setupToken = Buffer.from(`${client.id}:${Date.now()}`).toString('base64url');
-    const setupPasswordLink = `http://localhost:3000/verify/setup-password?token=${setupToken}&id=${client.id}`;
+    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
+    const setupPasswordLink = `${frontendUrl}/verify/setup-password?token=${setupToken}&id=${client.id}`;
 
     const result = await this.templateEngine.sendTemplatedEmail({
       templateCode: 'CLIENT_WELCOME',
@@ -272,7 +273,8 @@ export class ClientsService {
     if (!targetEmail) throw new BadRequestException('Client email address is missing.');
 
     const setupToken = Buffer.from(`${client.id}:${Date.now()}`).toString('base64url');
-    const setupPasswordLink = `http://localhost:3000/verify/setup-password?token=${setupToken}&id=${client.id}`;
+    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
+    const setupPasswordLink = `${frontendUrl}/verify/setup-password?token=${setupToken}&id=${client.id}`;
 
     const result = await this.templateEngine.sendTemplatedEmail({
       templateCode: 'CLIENT_WELCOME',

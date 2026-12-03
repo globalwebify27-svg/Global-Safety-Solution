@@ -522,14 +522,26 @@ export class InspectionsService {
         `/dashboard/inspections`,
       );
 
-      // Email Client (if email exists)
+      // Email Client via unified EmailManagementModule (if email exists)
       if (inspection.client.email) {
-        await this.mailService.sendCertificate(
-          inspection.client.email,
-          inspection.client.name,
-          inspection.id,
-          pdfBuffer,
-        );
+        await this.templateEngine.sendTemplatedEmail({
+          templateCode: 'CERTIFICATE_DELIVERY',
+          to: inspection.client.email,
+          context: {
+            client_name: inspection.client.name,
+            certificate_name: `Safety Compliance Certificate - ${inspection.id.substring(0, 8)}`,
+            expiry_date: 'Refer to attached certificate',
+            inspection_summary: '',
+          },
+          attachments: [
+            {
+              filename: `safety-certificate-${inspection.id.substring(0, 8)}.pdf`,
+              content: pdfBuffer.toString('base64'),
+              encoding: 'base64',
+            },
+          ],
+          module: 'INSPECTIONS',
+        });
       }
     }
 

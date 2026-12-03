@@ -2,15 +2,18 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../common/mail/mail.service';
+import { TemplateEngineService } from '../email-management/template-engine.service';
 
 @Injectable()
 export class LeadsService {
   constructor(
     private prisma: PrismaService,
     private mailService: MailService,
+    @Optional() private templateEngine?: TemplateEngineService,
   ) { }
 
   async findAll() {
@@ -207,7 +210,19 @@ export class LeadsService {
         'Lead does not have a registered email address',
       );
     }
-    await this.mailService.sendMail(lead.email, subject, message);
+    if (this.templateEngine) {
+      await this.templateEngine.sendTemplatedEmail({
+        templateCode: 'CUSTOM_EMAIL',
+        to: lead.email,
+        context: {
+          client_name: lead.contact_person || lead.company_name || 'Valued Client',
+          custom_message: message.replace(/\n/g, '<br />'),
+        },
+        module: 'LEADS',
+      });
+    } else {
+      await this.mailService.sendMail(lead.email, subject, message);
+    }
 
     // Log the audit
     await this.prisma.auditLog.create({

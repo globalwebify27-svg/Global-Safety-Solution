@@ -846,12 +846,13 @@ export class QuotationsService {
       throw new BadRequestException('Client email address is missing for this quotation.');
     }
 
+    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
     const context = {
       client_name: quotation.client?.name || quotation.lead?.company_name || 'Valued Client',
       quotation_number: quotation.quote_number,
       total_amount: quotation.total_amount ? Number(quotation.total_amount).toLocaleString('en-IN') : '0.00',
-      amount: quotation.total_amount ? `₹${Number(quotation.total_amount).toLocaleString('en-IN')}` : '₹0.00',
-      acceptance_link: `http://localhost:3000/verify/proposal/${quotation.id}`,
+      amount: quotation.total_amount ? `Rs. ${Number(quotation.total_amount).toLocaleString('en-IN')}` : 'Rs. 0.00',
+      acceptance_link: `${frontendUrl}/verify/proposal/${quotation.id}`,
     };
 
     // 1. Get/Generate the Quotation PDF

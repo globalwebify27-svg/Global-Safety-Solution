@@ -1,6 +1,11 @@
-import { Injectable, Logger, OnModuleInit, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, BadRequestException, Inject, forwardRef } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from './mail.service';
+import { encrypt } from '../common/utils/crypto.util';
+import {
+  TemplateEngineService,
+  getDefaultTemplatesCatalog,
+} from './template-engine.service';
 
 @Injectable()
 export class EmailManagementService implements OnModuleInit {
@@ -8,7 +13,9 @@ export class EmailManagementService implements OnModuleInit {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly mailService: MailService
+    private readonly mailService: MailService,
+    @Inject(forwardRef(() => TemplateEngineService))
+    private readonly templateEngine: TemplateEngineService,
   ) {}
 
   async onModuleInit() {
@@ -118,9 +125,24 @@ export class EmailManagementService implements OnModuleInit {
         `ALTER TABLE email_logs ADD COLUMN max_retries INT NOT NULL DEFAULT 3`,
         `ALTER TABLE email_logs ADD COLUMN scheduled_for DATETIME(6) NULL`,
         `ALTER TABLE email_logs ADD COLUMN body_html LONGTEXT NULL`,
+        `ALTER TABLE email_logs ADD COLUMN body_text LONGTEXT NULL`,
         `ALTER TABLE email_logs ADD COLUMN attachments LONGTEXT NULL`,
         `ALTER TABLE email_logs MODIFY COLUMN attachments LONGTEXT NULL`,
         `ALTER TABLE notification_rules ADD COLUMN advanced_config TEXT NULL`,
+        `ALTER TABLE email_templates ADD COLUMN preview_text VARCHAR(255) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN header_title VARCHAR(255) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN custom_logo_url TEXT NULL`,
+        `ALTER TABLE email_templates ADD COLUMN heading VARCHAR(255) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN button_text VARCHAR(100) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN button_url TEXT NULL`,
+        `ALTER TABLE email_templates ADD COLUMN footer_text TEXT NULL`,
+        `ALTER TABLE email_templates ADD COLUMN contact_info TEXT NULL`,
+        `ALTER TABLE email_templates ADD COLUMN bg_color VARCHAR(20) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN card_color VARCHAR(20) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN header_bg_color VARCHAR(20) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN text_color VARCHAR(20) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN accent_color VARCHAR(20) NULL`,
+        `ALTER TABLE email_templates ADD COLUMN is_default_customized TINYINT(1) NOT NULL DEFAULT 0`,
       ];
 
       for (const query of alterQueries) {
@@ -143,30 +165,51 @@ export class EmailManagementService implements OnModuleInit {
       const config = await this.prisma.smtpConfig.findFirst({
         orderBy: { created_at: 'desc' },
       });
-      if (config) return config;
-    } catch (e) {
-      this.logger.warn(`getSmtpConfig DB query notice: ${e.message}`);
+      if (config) {
+        return {
+          ...config,
+          password_encrypted: config.password_encrypted ? '••••••••••••' : '',
+        };
+      }
+    } catch (e: any) {
+      this.logger.warn(`getSmtpConfig DB query notice: ${e?.message}`);
     }
 
     return {
-      host: 'smtp.gmail.com',
+      host: '',
       port: 587,
-      username: 'notifications@globalsafety.com',
-      password_encrypted: '••••••••••••',
+      username: '',
+      password_encrypted: '',
       sender_name: 'Global Safety Solution ERP',
-      sender_email: 'noreply@globalsafety.com',
-      reply_to_email: 'support@globalsafety.com',
+      sender_email: '',
+      reply_to_email: '',
       encryption_type: 'TLS',
-      is_active: true,
+      is_active: false,
     };
   }
 
   async upsertSmtpConfig(data: any) {
+    const existing = await this.prisma.smtpConfig
+      .findFirst({
+        orderBy: { created_at: 'desc' },
+      })
+      .catch(() => null);
+
+    const incomingPass = data.password_encrypted ?? data.password ?? '';
+    const isMaskedOrBlank =
+      !incomingPass ||
+      incomingPass === '••••••••••••' ||
+      String(incomingPass).startsWith('•••');
+
+    const finalPassword = isMaskedOrBlank
+      ? existing?.password_encrypted || ''
+      : encrypt(String(incomingPass));
+
     const payload = {
       host: data.host,
       port: Number(data.port) || 587,
       username: data.username,
-      password_encrypted: data.password_encrypted || data.password || 'ENCRYPTED_PASSWORD_HASH',
+      password_encrypted: finalPassword,
       sender_name: data.sender_name,
       sender_email: data.sender_email,
       reply_to_email: data.reply_to_email || null,
@@ -175,179 +218,215 @@ export class EmailManagementService implements OnModuleInit {
     };
 
     try {
-      const existing = await this.prisma.smtpConfig.findFirst({
-        orderBy: { created_at: 'desc' },
-      });
+      const saved = existing
+        ? await this.prisma.smtpConfig.update({
+            where: { id: existing.id },
+            data: payload,
+          })
+        : await this.prisma.smtpConfig.create({
+            data: payload,
+          });
 
-      if (existing) {
-        return await this.prisma.smtpConfig.update({
-          where: { id: existing.id },
-          data: payload,
-        });
-      }
-
-      return await this.prisma.smtpConfig.create({
-        data: payload,
-      });
-    } catch (e) {
-      this.logger.warn(`upsertSmtpConfig fallback: ${e.message}`);
-      return { id: `smtp-${Date.now()}`, ...payload, created_at: new Date() };
+      return {
+        ...saved,
+        password_encrypted: saved.password_encrypted ? '••••••••••••' : '',
+      };
+    } catch (e: any) {
+      this.logger.warn(`upsertSmtpConfig fallback: ${e?.message}`);
+      return {
+        id: existing?.id || `smtp-${Date.now()}`,
+        ...payload,
+        password_encrypted: finalPassword ? '••••••••••••' : '',
+        created_at: new Date(),
+      };
     }
   }
 
   // --- 2. EMAIL TEMPLATES ---
   async getEmailTemplates() {
-    const defaultTemplates = [
-      {
-        id: 'tpl-1',
-        name: 'Quotation Proposal Email',
-        code: 'QUOTATION_PROPOSAL',
-        subject: 'Safety Solution Proposal #{quotation_number} for {client_name}',
-        body_html: '<h2>Dear {client_name},</h2><p>Please find attached Quotation Proposal <strong>#{quotation_number}</strong> for amount {amount}.</p><p><a href="{acceptance_link}">Review & Accept Proposal</a></p>',
-        variables: JSON.stringify(['{client_name}', '{quotation_number}', '{amount}', '{acceptance_link}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-2',
-        name: 'Site Visit Schedule Email',
-        code: 'SITE_VISIT_SCHEDULE',
-        subject: 'Scheduled Site Visit Notice for {client_name}',
-        body_html: '<h2>Dear {client_name},</h2><p>Our team has scheduled a site visit on {scheduled_date} with Inspector {engineer_name}.</p>',
-        variables: JSON.stringify(['{client_name}', '{scheduled_date}', '{engineer_name}', '{site_location}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-3',
-        name: 'Engineer Task Assignment Email',
-        code: 'ENGINEER_TASK_ASSIGNMENT',
-        subject: '📋 New Field Task Assignment: {task_title}',
-        body_html: '<h2>Hello {engineer_name},</h2><p>You have been assigned to task <strong>{task_title}</strong> due on {due_date}.</p>',
-        variables: JSON.stringify(['{engineer_name}', '{task_title}', '{due_date}', '{priority}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-4',
-        name: 'Certificate Delivery Email',
-        code: 'CERTIFICATE_DELIVERY',
-        subject: '🛡️ Safety Certificate Issued: {certificate_name}',
-        body_html: '<h2>Dear {client_name},</h2><p>Your official Safety Certificate <strong>{certificate_name}</strong> has been issued. {inspection_summary}</p>',
-        variables: JSON.stringify(['{client_name}', '{certificate_name}', '{expiry_date}', '{inspection_summary}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-5',
-        name: 'Certificate Expiry Reminder (15 Days)',
-        code: 'CERTIFICATE_EXPIRING_15',
-        subject: '⏰ 15-Day Certificate Expiry Notice: {certificate_name}',
-        body_html: '<h2>Dear {client_name},</h2><p>Your certificate <strong>{certificate_name}</strong> expires in 15 days on {expiry_date}.</p>',
-        variables: JSON.stringify(['{client_name}', '{certificate_name}', '{expiry_date}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-7',
-        name: 'Tax Invoice Email',
-        code: 'INVOICE_GENERATED',
-        subject: 'Tax Invoice #{invoice_number} from {company_name}',
-        body_html: '<h2>Dear {client_name},</h2><p>Please find attached Invoice <strong>#{invoice_number}</strong> for amount {amount}.</p>',
-        variables: JSON.stringify(['{client_name}', '{invoice_number}', '{amount}', '{due_date}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-8',
-        name: 'Payment Receipt Email',
-        code: 'PAYMENT_RECEIPT',
-        subject: 'Payment Confirmation Receipt for Invoice #{invoice_number}',
-        body_html: '<h2>Dear {client_name},</h2><p>We received your payment of {amount} for Invoice <strong>#{invoice_number}</strong>.</p>',
-        variables: JSON.stringify(['{client_name}', '{invoice_number}', '{amount}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-9',
-        name: 'Overdue Payment Reminder',
-        code: 'OVERDUE_PAYMENT_REMINDER',
-        subject: '⚠️ Overdue Payment Reminder: Invoice #{invoice_number}',
-        body_html: '<h2>Dear {client_name},</h2><p>Invoice <strong>#{invoice_number}</strong> for amount {amount} is overdue.</p>',
-        variables: JSON.stringify(['{client_name}', '{invoice_number}', '{amount}', '{due_date}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-10',
-        name: 'Welcome Email & Portal Access Link',
-        code: 'CLIENT_WELCOME',
-        subject: 'Welcome to Global Safety Solution - Client Portal Access',
-        body_html: '<h2>Welcome {client_name},</h2><p>Please click the link below to set your password: <a href="{setup_password_link}">Set Password</a></p>',
-        variables: JSON.stringify(['{client_name}', '{setup_password_link}', '{company_name}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-      {
-        id: 'tpl-11',
-        name: 'Custom Compose Email',
-        code: 'CUSTOM_EMAIL',
-        subject: 'Message from {company_name}',
-        body_html: '<p>Dear {client_name},</p><div>{custom_message}</div>',
-        variables: JSON.stringify(['{client_name}', '{custom_message}', '{company_name}']),
-        is_active: true,
-        created_at: new Date(),
-      },
-    ];
+    const defaultTemplates = getDefaultTemplatesCatalog();
 
     try {
-      const templates = await this.prisma.emailTemplate.findMany({
+      const dbTemplates = await this.prisma.emailTemplate.findMany({
         orderBy: { created_at: 'desc' },
       });
-      if (templates.length > 0) return templates;
-    } catch (e) {
-      this.logger.warn(`getEmailTemplates DB query notice: ${e.message}`);
+
+      if (dbTemplates.length === 0) {
+        return defaultTemplates;
+      }
+
+      const byCode = new Map<string, any>();
+      for (const tpl of dbTemplates) {
+        byCode.set(String(tpl.code).toUpperCase(), tpl);
+      }
+
+      // Merge any missing system defaults alongside DB overrides + custom templates
+      const merged = [...dbTemplates];
+      for (const def of defaultTemplates) {
+        if (!byCode.has(def.code)) {
+          merged.push(def as any);
+        }
+      }
+      return merged;
+    } catch (e: any) {
+      this.logger.warn(`getEmailTemplates DB query notice: ${e?.message}`);
     }
 
     return defaultTemplates;
   }
 
-  async createEmailTemplate(data: any) {
-    const payload = {
+  private buildTemplateDataPayload(data: any, isCustomized: boolean = true) {
+    return {
       name: data.name,
-      code: (data.code || 'CUSTOM').toUpperCase(),
       subject: data.subject,
-      body_html: data.body_html,
-      variables: typeof data.variables === 'string' ? data.variables : JSON.stringify(data.variables || []),
+      preview_text: data.preview_text ?? null,
+      header_title: data.header_title ?? null,
+      custom_logo_url: data.custom_logo_url ?? null,
+      heading: data.heading ?? null,
+      body_html: data.body_html || '<p></p>',
+      button_text: data.button_text ?? null,
+      button_url: data.button_url ?? null,
+      footer_text: data.footer_text ?? null,
+      contact_info: data.contact_info ?? null,
+      bg_color: data.bg_color || '#f1f5f9',
+      card_color: data.card_color || '#ffffff',
+      header_bg_color: data.header_bg_color || '#0f172a',
+      text_color: data.text_color || '#334155',
+      accent_color: data.accent_color || '#2563eb',
+      is_default_customized: isCustomized,
+      variables:
+        typeof data.variables === 'string'
+          ? data.variables
+          : JSON.stringify(data.variables || []),
       is_active: data.is_active !== undefined ? Boolean(data.is_active) : true,
+    };
+  }
+
+  async createEmailTemplate(data: any) {
+    const code = String(data.code || `CUSTOM_${Date.now()}`).trim().toUpperCase();
+    const payload = {
+      code,
+      ...this.buildTemplateDataPayload(data, true),
     };
 
     try {
       return await this.prisma.emailTemplate.create({ data: payload });
-    } catch (e) {
-      this.logger.warn(`createEmailTemplate fallback: ${e.message}`);
+    } catch (e: any) {
+      this.logger.warn(`createEmailTemplate fallback: ${e?.message}`);
       return { id: `tpl-${Date.now()}`, ...payload, created_at: new Date() };
     }
   }
 
   async updateEmailTemplate(id: string, data: any) {
-    const payload = {
-      name: data.name,
-      subject: data.subject,
-      body_html: data.body_html,
-      variables: typeof data.variables === 'string' ? data.variables : JSON.stringify(data.variables || []),
-      is_active: data.is_active !== undefined ? Boolean(data.is_active) : true,
-    };
+    const matchedSeed = getDefaultTemplatesCatalog().find((t) => t.id === id);
+    const inferredCode =
+      matchedSeed?.code ||
+      (id.startsWith('default-') ? id.replace(/^default-/, '') : '');
+    const code = String(data.code || inferredCode || '')
+      .trim()
+      .toUpperCase();
+    const payload = this.buildTemplateDataPayload(data, true);
 
     try {
-      return await this.prisma.emailTemplate.update({
-        where: { id },
-        data: payload,
-      });
-    } catch (e) {
-      this.logger.warn(`updateEmailTemplate fallback: ${e.message}`);
-      return { id, code: data.code || 'CUSTOM', ...payload, updated_at: new Date() };
+      const existingById = await this.prisma.emailTemplate.findUnique({ where: { id } });
+      if (existingById) {
+        return await this.prisma.emailTemplate.update({
+          where: { id },
+          data: {
+            ...(code ? { code } : {}),
+            ...payload,
+          },
+        });
+      }
+
+      if (code) {
+        const existingByCode = await this.prisma.emailTemplate.findUnique({ where: { code } });
+        if (existingByCode) {
+          return await this.prisma.emailTemplate.update({
+            where: { id: existingByCode.id },
+            data: payload,
+          });
+        }
+        const catalogSeed =
+          matchedSeed || this.templateEngine.getDefaultFallbackTemplate(code);
+        const mergedPayload = this.buildTemplateDataPayload(
+          { ...catalogSeed, ...data, code },
+          true,
+        );
+        return await this.prisma.emailTemplate.create({
+          data: {
+            code,
+            ...mergedPayload,
+            is_default_customized: true,
+          },
+        });
+      }
+    } catch (e: any) {
+      this.logger.warn(`updateEmailTemplate fallback: ${e?.message}`);
     }
+
+    return { id, code: code || 'CUSTOM', ...payload, updated_at: new Date() };
+  }
+
+  async restoreDefaultTemplate(idOrCode: string) {
+    const existing = await this.prisma.emailTemplate
+      .findFirst({
+        where: { OR: [{ id: idOrCode }, { code: String(idOrCode).toUpperCase() }] },
+      })
+      .catch(() => null);
+
+    const catalog = getDefaultTemplatesCatalog();
+    const targetCode = existing?.code || String(idOrCode).toUpperCase();
+    const factory = catalog.find(
+      (t) => t.id === idOrCode || t.code === targetCode,
+    );
+
+    if (!factory) {
+      throw new BadRequestException(
+        `No factory default exists for template "${idOrCode}". Only built-in system templates can be restored to default.`,
+      );
+    }
+
+    const resetPayload = this.buildTemplateDataPayload(factory, false);
+    if (existing) {
+      return this.prisma.emailTemplate.update({
+        where: { id: existing.id },
+        data: { code: factory.code, ...resetPayload },
+      });
+    }
+
+    const byCode = await this.prisma.emailTemplate
+      .findUnique({ where: { code: factory.code } })
+      .catch(() => null);
+    if (byCode) {
+      return this.prisma.emailTemplate.update({
+        where: { id: byCode.id },
+        data: resetPayload,
+      });
+    }
+
+    return this.prisma.emailTemplate.create({
+      data: { code: factory.code, ...resetPayload },
+    });
+  }
+
+  async sendTestEmailForTemplate(
+    idOrCode: string,
+    recipient: string,
+    customContext?: Record<string, any>,
+  ) {
+    if (!recipient || !recipient.includes('@')) {
+      throw new BadRequestException('A valid recipient email address is required.');
+    }
+
+    const preview = await this.templateEngine.renderPreview(idOrCode, customContext);
+    return this.mailService.sendMail({
+      to: recipient,
+      subject: `[TEST] ${preview.subject}`,
+      html: preview.html,
+      text: preview.text,
+      module: 'TEST',
+    });
   }
 
   async deleteEmailTemplate(id: string) {
@@ -656,6 +735,7 @@ export class EmailManagementService implements OnModuleInit {
         to: recipient,
         subject: 'Global Safety Solution ERP - SMTP Engine Verification',
         html: htmlContent,
+        text: `Global Safety Solution ERP - SMTP Test\n\nThis is an automated test email transmitted via Nodemailer to verify your SMTP server configuration.\nRecipient: ${recipient}\nTimestamp: ${new Date().toLocaleString()}`,
         module: 'TEST',
       });
     } catch (error: any) {

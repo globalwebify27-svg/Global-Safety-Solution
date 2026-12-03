@@ -57,3 +57,8 @@ apps/backend/backend.zip
 apps/backend/public/uploads/
 persistent_uploads/
 
+# Local Implementation Docs & Reports (never push to GitHub)
+not-pushed/
+GSS_*.md
+
+

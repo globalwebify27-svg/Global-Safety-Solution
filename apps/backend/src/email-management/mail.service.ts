@@ -1,6 +1,7 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { PrismaService } from '../prisma/prisma.service';
+import { decrypt } from '../common/utils/crypto.util';
 
 export interface SendMailOptions {
   to: string;
@@ -38,13 +39,15 @@ export class MailService {
 
     const isSecure = config.port === 465 || (config.encryption_type || '').toUpperCase() === 'SSL';
 
+    const decryptedPass = decrypt(config.password_encrypted || '');
+
     const transporter = nodemailer.createTransport({
       host: config.host,
       port: Number(config.port) || 587,
       secure: isSecure,
       auth: {
         user: config.username,
-        pass: config.password_encrypted || '',
+        pass: decryptedPass,
       },
       tls: {
         rejectUnauthorized: false, // Prevents self-signed SSL handshake failures in dev/staging
