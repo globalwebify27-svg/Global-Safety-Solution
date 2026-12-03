@@ -22,43 +22,49 @@ interface Certificate {
   };
 }
 
-export default function PublicVerifyPage() {
-  const { id } = useParams();
-  const [cert, setCert] = useState<Certificate | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+function LiveScanClock() {
   const [scanTime, setScanTime] = useState<string>("");
 
   useEffect(() => {
-    // Set verification scan time on mount
-    const now = new Date();
-    setScanTime(now.toLocaleString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: true
-    }));
-
-    // Start ticking clock
-    const interval = setInterval(() => {
-      const live = new Date();
-      setScanTime(live.toLocaleString("en-IN", {
+    const formatNow = () =>
+      new Date().toLocaleString("en-IN", {
         day: "2-digit",
         month: "short",
         year: "numeric",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
-        hour12: true
-      }));
+        hour12: true,
+      });
+
+    const initTimer = setTimeout(() => {
+      setScanTime(formatNow());
+    }, 0);
+    const interval = setInterval(() => {
+      setScanTime(formatNow());
     }, 1000);
 
-    fetchCertificate();
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(interval);
+    };
+  }, []);
 
-    return () => clearInterval(interval);
+  return (
+    <div className="text-xs font-mono font-bold text-slate-300 tabular-nums">
+      {scanTime}
+    </div>
+  );
+}
+
+export default function PublicVerifyPage() {
+  const { id } = useParams();
+  const [cert, setCert] = useState<Certificate | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchCertificate();
   }, [id]);
 
   const fetchCertificate = async () => {
@@ -205,9 +211,7 @@ export default function PublicVerifyPage() {
                 <Clock className="w-5 h-5 text-emerald-500 animate-pulse shrink-0" />
                 <div className="space-y-0.5">
                   <div className="text-[9px] uppercase font-black tracking-wider text-slate-500">Verification Timestamp</div>
-                  <div className="text-xs font-mono font-bold text-slate-300 tabular-nums">
-                    {scanTime}
-                  </div>
+                  <LiveScanClock />
                 </div>
               </div>
             </div>

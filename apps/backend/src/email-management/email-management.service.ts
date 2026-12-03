@@ -118,38 +118,54 @@ export class EmailManagementService implements OnModuleInit {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `);
 
-      // Add missing columns / alter column types if table pre-existed
-      const alterQueries = [
-        `ALTER TABLE email_logs ADD COLUMN template_code VARCHAR(100) NULL`,
-        `ALTER TABLE email_logs ADD COLUMN retry_count INT NOT NULL DEFAULT 0`,
-        `ALTER TABLE email_logs ADD COLUMN max_retries INT NOT NULL DEFAULT 3`,
-        `ALTER TABLE email_logs ADD COLUMN scheduled_for DATETIME(6) NULL`,
-        `ALTER TABLE email_logs ADD COLUMN body_html LONGTEXT NULL`,
-        `ALTER TABLE email_logs ADD COLUMN body_text LONGTEXT NULL`,
-        `ALTER TABLE email_logs ADD COLUMN attachments LONGTEXT NULL`,
-        `ALTER TABLE email_logs MODIFY COLUMN attachments LONGTEXT NULL`,
-        `ALTER TABLE notification_rules ADD COLUMN advanced_config TEXT NULL`,
-        `ALTER TABLE email_templates ADD COLUMN preview_text VARCHAR(255) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN header_title VARCHAR(255) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN custom_logo_url TEXT NULL`,
-        `ALTER TABLE email_templates ADD COLUMN heading VARCHAR(255) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN button_text VARCHAR(100) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN button_url TEXT NULL`,
-        `ALTER TABLE email_templates ADD COLUMN footer_text TEXT NULL`,
-        `ALTER TABLE email_templates ADD COLUMN contact_info TEXT NULL`,
-        `ALTER TABLE email_templates ADD COLUMN bg_color VARCHAR(20) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN card_color VARCHAR(20) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN header_bg_color VARCHAR(20) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN text_color VARCHAR(20) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN accent_color VARCHAR(20) NULL`,
-        `ALTER TABLE email_templates ADD COLUMN is_default_customized TINYINT(1) NOT NULL DEFAULT 0`,
+      // Only execute ALTER TABLE for columns not already present in Hostinger MySQL
+      const checkColumns = async (tableName: string): Promise<Set<string>> => {
+        try {
+          const rows: any[] = await this.prisma.$queryRawUnsafe(`SHOW COLUMNS FROM \`${tableName}\``);
+          return new Set(rows.map((r) => String(r.Field || r.field || '').toLowerCase()));
+        } catch {
+          return new Set<string>();
+        }
+      };
+
+      const [emailLogCols, emailTemplateCols, notifRuleCols] = await Promise.all([
+        checkColumns('email_logs'),
+        checkColumns('email_templates'),
+        checkColumns('notification_rules'),
+      ]);
+
+      const conditionalAlters: Array<{ cols: Set<string>; col: string; sql: string }> = [
+        { cols: emailLogCols, col: 'template_code', sql: `ALTER TABLE email_logs ADD COLUMN template_code VARCHAR(100) NULL` },
+        { cols: emailLogCols, col: 'retry_count', sql: `ALTER TABLE email_logs ADD COLUMN retry_count INT NOT NULL DEFAULT 0` },
+        { cols: emailLogCols, col: 'max_retries', sql: `ALTER TABLE email_logs ADD COLUMN max_retries INT NOT NULL DEFAULT 3` },
+        { cols: emailLogCols, col: 'scheduled_for', sql: `ALTER TABLE email_logs ADD COLUMN scheduled_for DATETIME(6) NULL` },
+        { cols: emailLogCols, col: 'body_html', sql: `ALTER TABLE email_logs ADD COLUMN body_html LONGTEXT NULL` },
+        { cols: emailLogCols, col: 'body_text', sql: `ALTER TABLE email_logs ADD COLUMN body_text LONGTEXT NULL` },
+        { cols: emailLogCols, col: 'attachments', sql: `ALTER TABLE email_logs ADD COLUMN attachments LONGTEXT NULL` },
+        { cols: notifRuleCols, col: 'advanced_config', sql: `ALTER TABLE notification_rules ADD COLUMN advanced_config TEXT NULL` },
+        { cols: emailTemplateCols, col: 'preview_text', sql: `ALTER TABLE email_templates ADD COLUMN preview_text VARCHAR(255) NULL` },
+        { cols: emailTemplateCols, col: 'header_title', sql: `ALTER TABLE email_templates ADD COLUMN header_title VARCHAR(255) NULL` },
+        { cols: emailTemplateCols, col: 'custom_logo_url', sql: `ALTER TABLE email_templates ADD COLUMN custom_logo_url TEXT NULL` },
+        { cols: emailTemplateCols, col: 'heading', sql: `ALTER TABLE email_templates ADD COLUMN heading VARCHAR(255) NULL` },
+        { cols: emailTemplateCols, col: 'button_text', sql: `ALTER TABLE email_templates ADD COLUMN button_text VARCHAR(100) NULL` },
+        { cols: emailTemplateCols, col: 'button_url', sql: `ALTER TABLE email_templates ADD COLUMN button_url TEXT NULL` },
+        { cols: emailTemplateCols, col: 'footer_text', sql: `ALTER TABLE email_templates ADD COLUMN footer_text TEXT NULL` },
+        { cols: emailTemplateCols, col: 'contact_info', sql: `ALTER TABLE email_templates ADD COLUMN contact_info TEXT NULL` },
+        { cols: emailTemplateCols, col: 'bg_color', sql: `ALTER TABLE email_templates ADD COLUMN bg_color VARCHAR(20) NULL` },
+        { cols: emailTemplateCols, col: 'card_color', sql: `ALTER TABLE email_templates ADD COLUMN card_color VARCHAR(20) NULL` },
+        { cols: emailTemplateCols, col: 'header_bg_color', sql: `ALTER TABLE email_templates ADD COLUMN header_bg_color VARCHAR(20) NULL` },
+        { cols: emailTemplateCols, col: 'text_color', sql: `ALTER TABLE email_templates ADD COLUMN text_color VARCHAR(20) NULL` },
+        { cols: emailTemplateCols, col: 'accent_color', sql: `ALTER TABLE email_templates ADD COLUMN accent_color VARCHAR(20) NULL` },
+        { cols: emailTemplateCols, col: 'is_default_customized', sql: `ALTER TABLE email_templates ADD COLUMN is_default_customized TINYINT(1) NOT NULL DEFAULT 0` },
       ];
 
-      for (const query of alterQueries) {
-        try {
-          await this.prisma.$executeRawUnsafe(query);
-        } catch {
-          // Column already exists
+      for (const item of conditionalAlters) {
+        if (!item.cols.has(item.col)) {
+          try {
+            await this.prisma.$executeRawUnsafe(item.sql);
+          } catch {
+            // Column already exists or handled elsewhere
+          }
         }
       }
 

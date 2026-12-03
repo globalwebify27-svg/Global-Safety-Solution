@@ -5,14 +5,14 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { MailService } from '../common/mail/mail.service';
+import { MailService } from '../email-management/mail.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
 
 @Injectable()
 export class LeadsService {
   constructor(
     private prisma: PrismaService,
-    private mailService: MailService,
+    @Optional() private mailService?: MailService,
     @Optional() private templateEngine?: TemplateEngineService,
   ) { }
 
@@ -220,8 +220,13 @@ export class LeadsService {
         },
         module: 'LEADS',
       });
-    } else {
-      await this.mailService.sendMail(lead.email, subject, message);
+    } else if (this.mailService) {
+      await this.mailService.sendMail({
+        to: lead.email,
+        subject,
+        html: `<p>${message.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br />')}</p>`,
+        text: message,
+      });
     }
 
     // Log the audit

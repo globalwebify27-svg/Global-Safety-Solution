@@ -21,7 +21,6 @@ import { FinanceModule } from './finance/finance.module';
 import { InspectionsModule } from './inspections/inspections.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { HRModule } from './hr/hr.module';
-import { CommonModule } from './common/common.module';
 import { RBACModule } from './rbac/rbac.module';
 import { VendorsModule } from './vendors/vendors.module';
 import { ExpensesModule } from './expenses/expenses.module';
@@ -54,7 +53,6 @@ import { EmailManagementModule } from './email-management/email-management.modul
     InspectionsModule,
     NotificationsModule,
     HRModule,
-    CommonModule,
     RBACModule,
     VendorsModule,
     ExpensesModule,

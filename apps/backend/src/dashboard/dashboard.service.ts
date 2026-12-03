@@ -138,37 +138,37 @@ export class DashboardService {
 
     // Sales Executive Dashboard
     if (isSales) {
-      const activeLeads = await this.prisma.lead.count({
-        where: {
-          assigned_to: user.id,
-          status: { notIn: ['WON', 'LOST'] },
-        },
-      });
-
-      const pendingFollowups = await this.prisma.lead.count({
-        where: {
-          assigned_to: user.id,
-          next_follow_up: { lte: new Date(Date.now() + 7 * 86400000) }, // next 7 days
-        },
-      });
-
-      const myQuotes = await this.prisma.quotation.aggregate({
-        where: {
-          status: 'ACCEPTED',
-          lead: { assigned_to: user.id },
-        },
-        _sum: { total_amount: true },
-      });
+      const next7Days = new Date(Date.now() + 7 * 86400000);
+      const [activeLeads, pendingFollowups, myQuotes, recentLeads] = await Promise.all([
+        this.prisma.lead.count({
+          where: {
+            assigned_to: user.id,
+            status: { notIn: ['WON', 'LOST'] },
+          },
+        }),
+        this.prisma.lead.count({
+          where: {
+            assigned_to: user.id,
+            next_follow_up: { lte: next7Days },
+          },
+        }),
+        this.prisma.quotation.aggregate({
+          where: {
+            status: 'ACCEPTED',
+            lead: { assigned_to: user.id },
+          },
+          _sum: { total_amount: true },
+        }),
+        this.prisma.lead.findMany({
+          where: { assigned_to: user.id },
+          take: 8,
+          orderBy: { updated_at: 'desc' },
+        }),
+      ]);
 
       const wonValue = myQuotes._sum.total_amount
         ? Number(myQuotes._sum.total_amount)
         : 0;
-
-      const recentLeads = await this.prisma.lead.findMany({
-        where: { assigned_to: user.id },
-        take: 8,
-        orderBy: { updated_at: 'desc' },
-      });
 
       const recentActivity = recentLeads.map((l) => ({
         id: l.id,
@@ -201,49 +201,48 @@ export class DashboardService {
 
     // Field Engineer Dashboard
     if (isEngineer) {
-      const pendingInspections = await this.prisma.inspection.count({
-        where: {
-          engineer_id: user.id,
-          status: 'SCHEDULED',
-        },
-      });
-
-      const pendingTasks = await this.prisma.task.count({
-        where: {
-          assigned_to: user.id,
-          status: { not: 'COMPLETED' },
-        },
-      });
-
-      // Calculate attendance for current month
       const now = new Date();
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const presentDays = await this.prisma.attendance.count({
-        where: {
-          user_id: user.id,
-          date: { gte: startOfMonth },
-        },
-      });
+
+      const [pendingInspections, pendingTasks, presentDays, myTasks, myInspections] =
+        await Promise.all([
+          this.prisma.inspection.count({
+            where: {
+              engineer_id: user.id,
+              status: 'SCHEDULED',
+            },
+          }),
+          this.prisma.task.count({
+            where: {
+              assigned_to: user.id,
+              status: { not: 'COMPLETED' },
+            },
+          }),
+          this.prisma.attendance.count({
+            where: {
+              user_id: user.id,
+              date: { gte: startOfMonth },
+            },
+          }),
+          this.prisma.task.findMany({
+            where: { assigned_to: user.id },
+            take: 10,
+            orderBy: { created_at: 'desc' },
+            include: { project: { include: { client: true } } },
+          }),
+          this.prisma.inspection.findMany({
+            where: { engineer_id: user.id },
+            take: 10,
+            orderBy: { scheduled_date: 'asc' },
+            include: { client: true },
+          }),
+        ]);
 
       const calendarDays = now.getDate();
       const attendanceRate =
         calendarDays > 0
           ? ((presentDays / calendarDays) * 100).toFixed(0) + '%'
           : '100%';
-
-      const myTasks = await this.prisma.task.findMany({
-        where: { assigned_to: user.id },
-        take: 10,
-        orderBy: { created_at: 'desc' },
-        include: { project: { include: { client: true } } },
-      });
-
-      const myInspections = await this.prisma.inspection.findMany({
-        where: { engineer_id: user.id },
-        take: 10,
-        orderBy: { scheduled_date: 'asc' },
-        include: { client: true },
-      });
 
       const recentActivity = [
         ...myTasks.map((t) => ({
@@ -289,34 +288,34 @@ export class DashboardService {
     }
 
     // Default Employee / Staff Dashboard
-    const pendingTasks = await this.prisma.task.count({
-      where: {
-        assigned_to: user.id,
-        status: { not: 'COMPLETED' },
-      },
-    });
-
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const presentDays = await this.prisma.attendance.count({
-      where: {
-        user_id: user.id,
-        date: { gte: startOfMonth },
-      },
-    });
+    const [pendingTasks, presentDays, myTasks] = await Promise.all([
+      this.prisma.task.count({
+        where: {
+          assigned_to: user.id,
+          status: { not: 'COMPLETED' },
+        },
+      }),
+      this.prisma.attendance.count({
+        where: {
+          user_id: user.id,
+          date: { gte: startOfMonth },
+        },
+      }),
+      this.prisma.task.findMany({
+        where: { assigned_to: user.id },
+        take: 10,
+        orderBy: { created_at: 'desc' },
+        include: { project: { include: { client: true } } },
+      }),
+    ]);
 
     const calendarDays = now.getDate();
     const attendanceRate =
       calendarDays > 0
         ? ((presentDays / calendarDays) * 100).toFixed(0) + '%'
         : '100%';
-
-    const myTasks = await this.prisma.task.findMany({
-      where: { assigned_to: user.id },
-      take: 10,
-      orderBy: { created_at: 'desc' },
-      include: { project: { include: { client: true } } },
-    });
 
     const recentActivity = myTasks.map((t) => ({
       id: t.id,
@@ -345,80 +344,59 @@ export class DashboardService {
   }
 
   async getSuperAdminOverviewStats() {
-    const activeProjects = await this.prisma.project.count({
-      where: { status: { in: ['ONGOING', 'PENDING'] } },
-    });
-
-    const next30Days = new Date();
-    next30Days.setDate(next30Days.getDate() + 30);
-
-    const compliancesDue = await this.prisma.compliance.count({
-      where: {
-        status: 'ACTIVE',
-        expiry_date: {
-          lte: next30Days,
-          gte: new Date(),
-        },
-      },
-    });
-
-    const totalQuotations = await this.prisma.quotation.aggregate({
-      where: { status: 'ACCEPTED' },
-      _sum: { total_amount: true },
-    });
-
-    const revenueValue = totalQuotations._sum.total_amount
-      ? Number(totalQuotations._sum.total_amount)
-      : 0;
-
     const now = new Date();
-    const thirtyDaysAgo = new Date();
+    const next30Days = new Date(now);
+    next30Days.setDate(next30Days.getDate() + 30);
+    const thirtyDaysAgo = new Date(now);
     thirtyDaysAgo.setDate(now.getDate() - 30);
-    const sixtyDaysAgo = new Date();
+    const sixtyDaysAgo = new Date(now);
     sixtyDaysAgo.setDate(now.getDate() - 60);
 
-    const projectsLast30 = await this.prisma.project.count({
-      where: { created_at: { gte: thirtyDaysAgo } },
-    });
-    const projectsPrev30 = await this.prisma.project.count({
-      where: { created_at: { gte: sixtyDaysAgo, lt: thirtyDaysAgo } },
-    });
-    const projectsTrendVal =
-      projectsPrev30 === 0
-        ? projectsLast30 > 0
-          ? 100
-          : 0
-        : ((projectsLast30 - projectsPrev30) / projectsPrev30) * 100;
-    const projectsTrend =
-      projectsTrendVal >= 0
-        ? `+${projectsTrendVal.toFixed(0)}%`
-        : `${projectsTrendVal.toFixed(0)}%`;
-
-    const revenueLast30 = await this.prisma.quotation.aggregate({
-      where: { status: 'ACCEPTED', updated_at: { gte: thirtyDaysAgo } },
-      _sum: { total_amount: true },
-    });
-    const revLastVal = Number(revenueLast30._sum.total_amount || 0);
-    const revenuePrev30 = await this.prisma.quotation.aggregate({
-      where: {
-        status: 'ACCEPTED',
-        updated_at: { gte: sixtyDaysAgo, lt: thirtyDaysAgo },
-      },
-      _sum: { total_amount: true },
-    });
-    const revPrevVal = Number(revenuePrev30._sum.total_amount || 0);
-    const revenueTrendVal =
-      revPrevVal === 0
-        ? revLastVal > 0
-          ? 100
-          : 0
-        : ((revLastVal - revPrevVal) / revPrevVal) * 100;
-    const revenueTrend =
-      revenueTrendVal >= 0
-        ? `+${revenueTrendVal.toFixed(0)}%`
-        : `${revenueTrendVal.toFixed(0)}%`;
-
-    const [recentLeads, recentClients, recentQuotations] = await Promise.all([
+    const [
+      activeProjects,
+      compliancesDue,
+      totalQuotations,
+      projectsLast30,
+      projectsPrev30,
+      revenueLast30,
+      revenuePrev30,
+      recentLeads,
+      recentClients,
+      recentQuotations,
+    ] = await Promise.all([
+      this.prisma.project.count({
+        where: { status: { in: ['ONGOING', 'PENDING'] } },
+      }),
+      this.prisma.compliance.count({
+        where: {
+          status: 'ACTIVE',
+          expiry_date: {
+            lte: next30Days,
+            gte: now,
+          },
+        },
+      }),
+      this.prisma.quotation.aggregate({
+        where: { status: 'ACCEPTED' },
+        _sum: { total_amount: true },
+      }),
+      this.prisma.project.count({
+        where: { created_at: { gte: thirtyDaysAgo } },
+      }),
+      this.prisma.project.count({
+        where: { created_at: { gte: sixtyDaysAgo, lt: thirtyDaysAgo } },
+      }),
+      this.prisma.quotation.aggregate({
+        where: { status: 'ACCEPTED', updated_at: { gte: thirtyDaysAgo } },
+        _sum: { total_amount: true },
+      }),
+      this.prisma.quotation.aggregate({
+        where: {
+          status: 'ACCEPTED',
+          updated_at: { gte: sixtyDaysAgo, lt: thirtyDaysAgo },
+        },
+        _sum: { total_amount: true },
+      }),
       this.prisma.lead.findMany({
         take: 5,
         orderBy: { updated_at: 'desc' },
@@ -450,6 +428,33 @@ export class DashboardService {
         },
       }),
     ]);
+
+    const revenueValue = totalQuotations._sum.total_amount
+      ? Number(totalQuotations._sum.total_amount)
+      : 0;
+    const projectsTrendVal =
+      projectsPrev30 === 0
+        ? projectsLast30 > 0
+          ? 100
+          : 0
+        : ((projectsLast30 - projectsPrev30) / projectsPrev30) * 100;
+    const projectsTrend =
+      projectsTrendVal >= 0
+        ? `+${projectsTrendVal.toFixed(0)}%`
+        : `${projectsTrendVal.toFixed(0)}%`;
+
+    const revLastVal = Number(revenueLast30._sum.total_amount || 0);
+    const revPrevVal = Number(revenuePrev30._sum.total_amount || 0);
+    const revenueTrendVal =
+      revPrevVal === 0
+        ? revLastVal > 0
+          ? 100
+          : 0
+        : ((revLastVal - revPrevVal) / revPrevVal) * 100;
+    const revenueTrend =
+      revenueTrendVal >= 0
+        ? `+${revenueTrendVal.toFixed(0)}%`
+        : `${revenueTrendVal.toFixed(0)}%`;
 
     const recentActivity = [
       ...recentLeads.map((l) => ({
@@ -516,23 +521,23 @@ export class DashboardService {
 
   async getSystemStatus() {
     const uptime = process.uptime();
-    const dbStatus = await this.prisma.$queryRaw`SELECT 1`
-      .then(() => 'Connected')
-      .catch(() => 'Disconnected');
     const memoryUsage = process.memoryUsage().heapUsed / 1024 / 1024; // MB
 
-    // Get critical counts
-    const criticalCompliance = await this.prisma.compliance.count({
-      where: { status: 'EXPIRED' },
-    });
-
-    const unpaidInvoices = await this.prisma.invoice.count({
-      where: { status: 'UNPAID' },
-    });
-
-    const pendingInspections = await this.prisma.inspection.count({
-      where: { status: 'SCHEDULED' },
-    });
+    const [dbStatus, criticalCompliance, unpaidInvoices, pendingInspections] =
+      await Promise.all([
+        this.prisma.$queryRaw`SELECT 1`
+          .then(() => 'Connected')
+          .catch(() => 'Disconnected'),
+        this.prisma.compliance.count({
+          where: { status: 'EXPIRED' },
+        }),
+        this.prisma.invoice.count({
+          where: { status: 'UNPAID' },
+        }),
+        this.prisma.inspection.count({
+          where: { status: 'SCHEDULED' },
+        }),
+      ]);
 
     return {
       server: {

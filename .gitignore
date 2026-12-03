@@ -60,5 +60,9 @@ persistent_uploads/
 # Local Implementation Docs & Reports (never push to GitHub)
 not-pushed/
 GSS_*.md
+scratch/
+apps/backend/scratch/
+lint_output*.txt
+
 
 

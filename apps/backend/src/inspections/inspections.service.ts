@@ -6,7 +6,6 @@ import {
   UpdateInspectionItemDto,
   AddInspectionItemDto,
 } from './dto/create-inspection.dto';
-import { MailService } from '../common/mail/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -20,7 +19,6 @@ import { LocalStorageService } from '../common/services/local-storage.service';
 export class InspectionsService {
   constructor(
     private prisma: PrismaService,
-    private mailService: MailService,
     private notificationsService: NotificationsService,
     private templateEngine: TemplateEngineService,
     private certificatesService: CertificatesService,

@@ -17,11 +17,7 @@ if (process.env.DATABASE_URL) {
 }
 import { NestFactory, HttpAdapterHost } from '@nestjs/core';
 import { AppModule } from './app.module';
-import { execSync } from 'child_process';
-
-
-
-
+import { gzip } from 'zlib';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { ValidationPipe } from '@nestjs/common';
@@ -43,19 +39,50 @@ async function bootstrap() {
     allowedHeaders: 'Content-Type, Authorization, Accept',
   });
 
-  // Simple logging middleware
+  // Gzip compression for JSON payloads > 1 KB (keeps binary/PDF streams untouched)
   app.use((req: any, res: any, next: any) => {
-    console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!acceptEncoding.includes('gzip')) return next();
+
+    const origJson = res.json.bind(res);
+    res.json = (body: any) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origJson(body);
+      }
+      const raw = Buffer.from(JSON.stringify(body));
+      if (raw.length < 1024) {
+        return origJson(body);
+      }
+      gzip(raw, (err, compressed) => {
+        if (err || res.headersSent) return origJson(body);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', compressed.length);
+        res.end(compressed);
+      });
+      return res;
+    };
     next();
   });
 
-  // Serve static assets
+  // Gate verbose per-request stdout logging in production to reduce I/O overhead
+  if (process.env.DEBUG_HTTP_LOGS === 'true' || process.env.NODE_ENV !== 'production') {
+    app.use((req: any, res: any, next: any) => {
+      console.log(`[${new Date().toISOString()}] ${req.method} ${req.url}`);
+      next();
+    });
+  }
+
+  // Serve static assets with browser caching
   app.useStaticAssets(join(process.cwd(), 'public'), {
     prefix: '/public',
+    maxAge: '7d',
     setHeaders: (res: any) => {
       res.set('Access-Control-Allow-Origin', '*');
       res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
       res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+      res.set('Cache-Control', 'public, max-age=604800');
     },
   });
 
@@ -125,10 +152,12 @@ async function bootstrap() {
 
   app.useStaticAssets(persistentUploadsDir, {
     prefix: '/public/uploads',
+    maxAge: '7d',
     setHeaders: (res: any) => {
       res.set('Access-Control-Allow-Origin', '*');
       res.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
       res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+      res.set('Cache-Control', 'public, max-age=604800');
     },
   });
 
