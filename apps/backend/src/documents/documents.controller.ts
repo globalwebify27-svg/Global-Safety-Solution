@@ -14,10 +14,11 @@ import {
   Headers,
   UseInterceptors,
   UploadedFile,
+  UploadedFiles,
   BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import { DocumentsService } from './documents.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -117,6 +118,93 @@ export class DocumentsController {
   @Permissions('READ_DOCUMENT')
   findOne(@Param('id') id: string) {
     return this.documentsService.findOne(id);
+  }
+
+  @Post('historical-certificate/parse-preview')
+  @Permissions('CREATE_DOCUMENT', 'MANAGE_COMPLIANCE')
+  @UseInterceptors(FilesInterceptor('files', 30))
+  async parseHistoricalCertificatePreview(@UploadedFiles() files: any[]) {
+    return this.documentsService.parseHistoricalCertificatePreview(files || []);
+  }
+
+  @Post('historical-certificate/bulk')
+  @Permissions('CREATE_DOCUMENT', 'MANAGE_COMPLIANCE')
+  @UseInterceptors(FilesInterceptor('files', 30))
+  async bulkUploadHistoricalCertificates(
+    @UploadedFiles() files: any[],
+    @Body('items') itemsRaw: string,
+    @Req() req: any,
+  ) {
+    let parsedItems: any[] = [];
+    try {
+      parsedItems = typeof itemsRaw === 'string' ? JSON.parse(itemsRaw) : itemsRaw;
+    } catch {
+      throw new BadRequestException('Invalid items metadata payload.');
+    }
+    const uploaderId = req.user?.userId || req.user?.id || req.user?.sub || null;
+    return this.documentsService.bulkUploadHistoricalCertificates(
+      files || [],
+      parsedItems,
+      uploaderId,
+    );
+  }
+
+  @Post('historical-certificate')
+  @Permissions('CREATE_DOCUMENT', 'MANAGE_COMPLIANCE')
+  @UseInterceptors(FileInterceptor('file'))
+  async uploadHistoricalCertificate(
+    @UploadedFile() file: any,
+    @Body() data: any,
+    @Req() req: any,
+  ) {
+    if (!file || !file.buffer) {
+      throw new BadRequestException('Certificate file (PDF or image) is required.');
+    }
+    if (!(data.name || data.certificate_name || '').trim()) {
+      throw new BadRequestException('Certificate name is required.');
+    }
+
+    let fileUrl: string | undefined;
+    try {
+      const safeOriginalName = file.originalname || 'historical-certificate.pdf';
+      fileUrl = await this.localStorageService.saveFile(
+        file.buffer,
+        safeOriginalName,
+        file.mimetype,
+      );
+
+      const uploaderId = req.user?.userId || req.user?.id || req.user?.sub || null;
+      const result = await this.documentsService.create(
+        {
+          ...data,
+          category: 'CERTIFICATE',
+          is_historical: true,
+          file_url: fileUrl,
+          file_type:
+            data.file_type ||
+            (String(file.mimetype || '').includes('pdf') ? 'PDF' : 'IMAGE'),
+          file_size: file.size || file.buffer.length || 0,
+        },
+        uploaderId,
+      );
+
+      return {
+        document: result,
+        compliance: (result as any).compliance || null,
+        status: (result as any).computed_status || 'ACTIVE',
+        days_remaining: (result as any).days_remaining ?? null,
+      };
+    } catch (error: any) {
+      if (fileUrl) {
+        await this.localStorageService.rollbackSavedFile(fileUrl);
+      }
+      if (error?.status === 400 || error instanceof BadRequestException) {
+        throw error;
+      }
+      throw new InternalServerErrorException(
+        error?.message || 'Historical certificate upload failed',
+      );
+    }
   }
 
   @Post()

@@ -2,6 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import {
+  computeCertificateStatus,
+  diffDaysFromIstToday,
+  toIstDateString,
+} from '../common/utils/date-utils';
 
 @Injectable()
 export class ExpiryCronService {
@@ -13,70 +18,88 @@ export class ExpiryCronService {
   ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
-  async checkCertificateExpiry() {
-    this.logger.log('Starting check for certificate expirations');
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const thirtyDaysFromNow = new Date(today);
-    thirtyDaysFromNow.setDate(today.getDate() + 30);
+  async checkCertificateExpiry(now: Date = new Date()) {
+    this.logger.log('Starting check for certificate expirations (IST + Reminder deduplication)');
 
     const documents = await this.prisma.document.findMany({
       where: {
         category: 'CERTIFICATE',
-        expiry_date: {
-          not: null,
-        },
+        expiry_date: { not: null },
       },
+      include: { client: true },
     });
 
-    const startOfDay = new Date(today);
-    const endOfDay = new Date(today);
-    endOfDay.setHours(23, 59, 59, 999);
+    const today = new Date(now);
+    today.setHours(0, 0, 0, 0);
+    const standardIntervals = [90, 60, 30, 7, 0];
 
     for (const document of documents) {
       if (!document.expiry_date) continue;
-      const expiryDate = new Date(document.expiry_date);
-      expiryDate.setHours(0, 0, 0, 0);
 
-      let title = '';
-      let message = '';
-      
-      const formattedDate = expiryDate.toISOString().split('T')[0];
+      const leadDays = document.notification_lead_days ?? 30;
+      const daysRemaining = diffDaysFromIstToday(document.expiry_date, now);
+      if (daysRemaining === null) continue;
 
-      if (expiryDate < today) {
-        title = `Certificate Expired: ${document.name}`;
-        message = `Certificate Expired: ${document.name} has expired on ${formattedDate}`;
-      } else if (expiryDate <= thirtyDaysFromNow) {
-        title = `Certificate Due Soon: ${document.name}`;
-        message = `Certificate Due Soon: ${document.name} expires on ${formattedDate}`;
-      } else {
-        continue;
+      const milestones = new Set<number>(standardIntervals);
+      if (leadDays > 0) milestones.add(leadDays);
+
+      let milestoneKey: number | null = null;
+      if (daysRemaining < 0) {
+        milestoneKey = -1; // Overdue
+      } else if (milestones.has(daysRemaining)) {
+        milestoneKey = daysRemaining;
       }
 
-      // Check if notification already exists for today
-      // Using raw query if Notification model is not exact, but assuming standard prisma schema for notifications
+      if (milestoneKey === null) continue;
+
+      const formattedDate = toIstDateString(document.expiry_date) || '';
+      const clientSuffix = document.client?.name ? ` (${document.client.name})` : '';
+      const title =
+        milestoneKey < 0
+          ? `Certificate Expired: ${document.name}`
+          : milestoneKey === 0
+            ? `Certificate Expires Today: ${document.name}`
+            : `Certificate Due in ${milestoneKey}d: ${document.name}`;
+      const message =
+        milestoneKey < 0
+          ? `Certificate Expired: ${document.name}${clientSuffix} expired on ${formattedDate}`
+          : milestoneKey === 0
+            ? `Certificate Due Today: ${document.name}${clientSuffix} expires today (${formattedDate})`
+            : `Certificate Due Soon: ${document.name}${clientSuffix} expires in ${milestoneKey} days on ${formattedDate}`;
+
       try {
-        const existingNotification = await (this.prisma as any).notification.findFirst({
+        const existingReminder = await this.prisma.reminder.findFirst({
           where: {
-            title,
-            created_at: {
-              gte: startOfDay,
-              lte: endOfDay,
-            },
+            reference_type: 'DOCUMENT',
+            reference_id: document.id,
+            reminder_for_days: milestoneKey,
+            channel: 'SYSTEM',
           },
         });
 
-        if (!existingNotification) {
-          await this.notificationsService.notifyAdmins(
-            title,
-            message,
-            'WARNING'
-          );
-          this.logger.log(`Created notification: ${title}`);
-        }
+        if (existingReminder) continue;
+
+        await this.prisma.reminder.create({
+          data: {
+            reference_type: 'DOCUMENT',
+            reference_id: document.id,
+            reminder_date: today,
+            reminder_for_days: milestoneKey,
+            channel: 'SYSTEM',
+            sent_at: new Date(),
+            status: 'SENT',
+          },
+        });
+
+        await this.notificationsService.notifyAdmins(
+          title,
+          message,
+          milestoneKey <= 7 ? 'WARNING' : 'INFO',
+          '/dashboard/documents/due',
+        );
+        this.logger.log(`Created deduplicated notification: ${title}`);
       } catch (error) {
-        this.logger.error(`Failed to check/create notification for ${document.id}:`, error);
+        this.logger.error(`Failed to process expiry reminder for ${document.id}:`, error);
       }
     }
   }
@@ -111,9 +134,7 @@ export class ExpiryCronService {
     const documents = await this.prisma.document.findMany({
       where: {
         category: 'CERTIFICATE',
-        expiry_date: {
-          not: null,
-        },
+        expiry_date: { not: null },
         ...(userClientId ? { client_id: userClientId } : {}),
       },
       include: {
@@ -125,29 +146,15 @@ export class ExpiryCronService {
       },
     });
 
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
-    const thirtyDaysFromNow = new Date(now);
-    thirtyDaysFromNow.setDate(now.getDate() + 30);
-
-    return documents.map(doc => {
-      const expiryDate = new Date(doc.expiry_date!);
-      expiryDate.setHours(0, 0, 0, 0);
-      
-      let status = 'ACTIVE';
-      if (expiryDate < now) {
-        status = 'EXPIRED';
-      } else if (expiryDate <= thirtyDaysFromNow) {
-        status = 'DUE_SOON';
-      }
-
-      const diffTime = expiryDate.getTime() - now.getTime();
-      const days_remaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+    return documents.map((doc) => {
+      const leadDays = doc.notification_lead_days ?? 30;
+      const computed = computeCertificateStatus(doc.expiry_date!, leadDays);
 
       return {
         ...doc,
-        status,
-        days_remaining,
+        status: computed.status === 'EXPIRING' ? 'DUE_SOON' : computed.status,
+        lifecycle_status: computed.status,
+        days_remaining: computed.daysRemaining ?? 0,
       };
     });
   }
@@ -157,32 +164,27 @@ export class ExpiryCronService {
     const documents = await this.prisma.document.findMany({
       where: {
         category: 'CERTIFICATE',
-        expiry_date: {
-          not: null,
-        },
+        expiry_date: { not: null },
         ...(userClientId ? { client_id: userClientId } : {}),
       },
       select: {
         expiry_date: true,
+        notification_lead_days: true,
       },
     });
-
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
-    const thirtyDaysFromNow = new Date(now);
-    thirtyDaysFromNow.setDate(now.getDate() + 30);
 
     let active = 0;
     let due_soon = 0;
     let expired = 0;
 
-    documents.forEach(doc => {
-      const expiryDate = new Date(doc.expiry_date!);
-      expiryDate.setHours(0, 0, 0, 0);
-      
-      if (expiryDate < now) {
+    documents.forEach((doc) => {
+      const { status } = computeCertificateStatus(
+        doc.expiry_date!,
+        doc.notification_lead_days ?? 30,
+      );
+      if (status === 'EXPIRED') {
         expired++;
-      } else if (expiryDate <= thirtyDaysFromNow) {
+      } else if (status === 'EXPIRING') {
         due_soon++;
       } else {
         active++;

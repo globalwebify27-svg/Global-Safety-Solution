@@ -7,7 +7,8 @@ import { LocalStorageService } from '../common/services/local-storage.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
 import { CertificatesService } from '../certificates/certificates.service';
 import { EditCertificateDto } from './dto/edit-certificate.dto';
-import { computeExpiryDate } from '../common/utils/date-utils';
+import { computeExpiryDate, computeCertificateStatus } from '../common/utils/date-utils';
+import { parseCertificateMetadata } from './certificate-extractor.util';
 
 @Injectable()
 export class DocumentsService {
@@ -613,7 +614,7 @@ export class DocumentsService {
         }
       }
 
-      return await this.prisma.document.findMany({
+      const docs = await this.prisma.document.findMany({
         where: {
           category: filters.category,
           client_id: clientId ? clientId : filters.client_id,
@@ -627,6 +628,19 @@ export class DocumentsService {
           uploader: { select: { id: true, name: true } },
         },
         orderBy: { created_at: 'desc' },
+      });
+
+      return docs.map((d: any) => {
+        if (!d.expiry_date) return d;
+        const computed = computeCertificateStatus(
+          d.expiry_date,
+          d.notification_lead_days ?? 30,
+        );
+        return {
+          ...d,
+          computed_status: computed.status,
+          days_remaining: computed.daysRemaining,
+        };
       });
     } catch (error) {
       console.error('Error in DocumentsService.findAll:', error);
@@ -718,27 +732,378 @@ export class DocumentsService {
         if (u) validUploadedBy = uploadedBy;
       }
 
-      return await this.prisma.document.create({
+      const rawIssueDate = data.issue_date || data.test_date;
+      const issueDate =
+        rawIssueDate && !isNaN(Date.parse(rawIssueDate)) ? new Date(rawIssueDate) : null;
+      const expiryDate =
+        data.expiry_date && !isNaN(Date.parse(data.expiry_date))
+          ? new Date(data.expiry_date)
+          : null;
+
+      if (issueDate && expiryDate && expiryDate.getTime() < issueDate.getTime()) {
+        throw new BadRequestException(
+          'Expiry date cannot be earlier than original issue date.',
+        );
+      }
+
+      const category = String(data.category || 'OTHER').toUpperCase();
+      const certificateName = (data.certificate_name || data.name || '').trim() || 'Untitled Document';
+      const certificateNumber =
+        typeof data.certificate_number === 'string' && data.certificate_number.trim()
+          ? data.certificate_number.trim()
+          : null;
+      const certificateType =
+        typeof data.certificate_type === 'string' && data.certificate_type.trim()
+          ? data.certificate_type.trim()
+          : null;
+      const issuingAuthority =
+        typeof data.issuing_authority === 'string' && data.issuing_authority.trim()
+          ? data.issuing_authority.trim()
+          : null;
+      const parsedLead =
+        data.notification_lead_days !== undefined &&
+        data.notification_lead_days !== null &&
+        String(data.notification_lead_days).trim() !== ''
+          ? Number(data.notification_lead_days)
+          : null;
+      const leadDays =
+        parsedLead !== null && !isNaN(parsedLead) && parsedLead >= 0 ? parsedLead : null;
+      const isHistorical =
+        data.is_historical === true ||
+        data.is_historical === 'true' ||
+        data.is_historical === '1';
+      const remarks =
+        (typeof data.notes === 'string' && data.notes.trim()) ||
+        (typeof data.description === 'string' && data.description.trim()) ||
+        (typeof data.remarks === 'string' && data.remarks.trim()) ||
+        null;
+
+      const computed = expiryDate
+        ? computeCertificateStatus(expiryDate, leadDays ?? 30)
+        : { status: 'ACTIVE' as const, daysRemaining: null };
+
+      // Sync linked or newly created Compliance record when certificate belongs to a client or compliance
+      let syncedCompliance: any = null;
+      const shouldSyncCompliance =
+        (category === 'CERTIFICATE' || isHistorical) && (validClientId || validComplianceId);
+
+      if (shouldSyncCompliance) {
+        if (validComplianceId) {
+          syncedCompliance = await this.prisma.compliance.update({
+            where: { id: validComplianceId },
+            data: {
+              ...(validProjectId ? { project_id: validProjectId } : {}),
+              ...(certificateName ? { certificate_name: certificateName } : {}),
+              ...(certificateType ? { compliance_type: certificateType } : {}),
+              ...(certificateNumber ? { reference_number: certificateNumber } : {}),
+              ...(issuingAuthority ? { issuing_authority: issuingAuthority } : {}),
+              ...(issueDate ? { issue_date: issueDate } : {}),
+              ...(expiryDate ? { expiry_date: expiryDate } : {}),
+              ...(leadDays !== null ? { notification_lead_days: leadDays } : {}),
+              ...(remarks ? { description: remarks } : {}),
+              ...(isHistorical ? { is_historical: true } : {}),
+              status: computed.status,
+            },
+          });
+        } else if (validClientId) {
+          if (certificateNumber) {
+            const existingComp = await this.prisma.compliance.findFirst({
+              where: {
+                client_id: validClientId,
+                reference_number: certificateNumber,
+              },
+            });
+            if (existingComp) {
+              syncedCompliance = await this.prisma.compliance.update({
+                where: { id: existingComp.id },
+                data: {
+                  project_id: validProjectId || existingComp.project_id,
+                  certificate_name: certificateName,
+                  compliance_type: certificateType || existingComp.compliance_type,
+                  issuing_authority: issuingAuthority || existingComp.issuing_authority,
+                  issue_date: issueDate || existingComp.issue_date,
+                  expiry_date: expiryDate || existingComp.expiry_date,
+                  notification_lead_days: leadDays ?? existingComp.notification_lead_days,
+                  description: remarks || existingComp.description,
+                  is_historical: isHistorical || existingComp.is_historical,
+                  status: computed.status,
+                },
+              });
+            }
+          }
+
+          if (!syncedCompliance) {
+            syncedCompliance = await this.prisma.compliance.create({
+              data: {
+                client_id: validClientId,
+                project_id: validProjectId,
+                compliance_type: certificateType || 'Historical Safety Certificate',
+                certificate_name: certificateName,
+                reference_number: certificateNumber,
+                issuing_authority: issuingAuthority,
+                issue_date: issueDate,
+                expiry_date: expiryDate,
+                notification_lead_days: leadDays ?? 30,
+                description: remarks,
+                is_historical: isHistorical,
+                status: computed.status,
+              },
+            });
+          }
+        }
+
+        if (syncedCompliance) {
+          validComplianceId = syncedCompliance.id;
+          if (this.prisma.complianceLog?.create) {
+            await this.prisma.complianceLog
+              .create({
+                data: {
+                  compliance_id: syncedCompliance.id,
+                  action: isHistorical ? 'HISTORICAL_CERTIFICATE_UPLOADED' : 'CERTIFICATE_UPLOADED',
+                  performed_by: validUploadedBy,
+                  remarks:
+                    remarks ||
+                    `Uploaded ${certificateName}${certificateNumber ? ` (${certificateNumber})` : ''} with status ${computed.status}`,
+                },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      const createdDoc = await this.prisma.document.create({
         data: {
-          name: data.name || 'Untitled Document',
+          name: certificateName,
           file_url: data.file_url || '#',
           file_type: data.file_type || 'PDF',
           file_size: Number(data.file_size) || 0,
-          category: data.category || 'OTHER',
+          category,
+          certificate_number: certificateNumber,
+          certificate_type: certificateType,
+          issuing_authority: issuingAuthority,
+          notification_lead_days: leadDays,
+          is_historical: isHistorical,
           client_id: validClientId,
           lead_id: validLeadId,
           project_id: validProjectId,
           compliance_id: validComplianceId,
-          expiry_date: data.expiry_date && !isNaN(Date.parse(data.expiry_date)) ? new Date(data.expiry_date) : null,
-          test_date: data.test_date && !isNaN(Date.parse(data.test_date)) ? new Date(data.test_date) : null,
-          notes: data.notes || null,
+          expiry_date: expiryDate,
+          test_date: issueDate,
+          notes: remarks,
           uploaded_by: validUploadedBy,
         },
       });
+
+      return {
+        ...createdDoc,
+        compliance: syncedCompliance,
+        computed_status: computed.status,
+        days_remaining: computed.daysRemaining,
+      };
     } catch (error) {
       console.error('Error creating document in DB:', error);
       throw error;
     }
+  }
+
+  async parseHistoricalCertificatePreview(
+    files: Array<{ buffer: Buffer; originalname: string; mimetype: string; size?: number }>,
+  ) {
+    if (!files || files.length === 0) {
+      throw new BadRequestException('Please select at least one certificate file.');
+    }
+
+    const [clients, projects, existingDocs, existingComps] = await Promise.all([
+      this.prisma.client.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.project.findMany({
+        select: { id: true, name: true, client_id: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.document.findMany({
+        where: { certificate_number: { not: null } },
+        select: { certificate_number: true, client_id: true },
+      }),
+      this.prisma.compliance.findMany({
+        where: { reference_number: { not: null } },
+        select: { reference_number: true, client_id: true },
+      }),
+    ]);
+
+    const existingCertNumbers = new Set<string>();
+    for (const d of existingDocs || []) {
+      if (d.certificate_number) {
+        existingCertNumbers.add(d.certificate_number.trim().toLowerCase());
+      }
+    }
+    for (const c of existingComps || []) {
+      if (c.reference_number) {
+        existingCertNumbers.add(c.reference_number.trim().toLowerCase());
+      }
+    }
+
+    const items = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const fileSize = f.size || f.buffer?.length || 0;
+
+      try {
+        this.localStorageService.validateFile(
+          f.buffer,
+          f.originalname || `certificate-${i + 1}.pdf`,
+          f.mimetype,
+        );
+      } catch (err: any) {
+        items.push({
+          temp_index: i,
+          original_filename: f.originalname || `file-${i + 1}`,
+          file_size: fileSize,
+          valid: false,
+          error: err?.message || 'Unsupported or invalid file.',
+          is_duplicate: false,
+          certificate_name: '',
+          file_type: 'PDF',
+          certificate_number: '',
+          certificate_type: 'Safety Certificate',
+          issuing_authority: '',
+          notification_lead_days: 30,
+          client_id: '',
+          project_id: '',
+          detected_client_name: '',
+          detected_project_name: '',
+          client_match_status: 'UNSPECIFIED',
+          issue_date: '',
+          expiry_date: '',
+          notes: '',
+          computed_status: 'ACTIVE',
+          days_remaining: null,
+          extraction_mode: 'FILENAME_ONLY',
+          is_scanned_fallback: true,
+          warnings: [err?.message || 'Unsupported or invalid file.'],
+        });
+        continue;
+      }
+
+      const extracted = await parseCertificateMetadata({
+        buffer: f.buffer,
+        originalName: f.originalname || `certificate-${i + 1}.pdf`,
+        mimetype: f.mimetype,
+        clients,
+        projects,
+      });
+
+      const certNoLower = (extracted.certificate_number || '').trim().toLowerCase();
+      const isDuplicate = Boolean(certNoLower && existingCertNumbers.has(certNoLower));
+      if (isDuplicate) {
+        extracted.warnings.push(
+          `Certificate number "${extracted.certificate_number}" already exists in the vault/compliance registry.`,
+        );
+      }
+
+      items.push({
+        temp_index: i,
+        original_filename: f.originalname || `certificate-${i + 1}.pdf`,
+        file_size: fileSize,
+        valid: true,
+        is_duplicate: isDuplicate,
+        ...extracted,
+      });
+    }
+
+    return {
+      total: items.length,
+      items,
+    };
+  }
+
+  async bulkUploadHistoricalCertificates(
+    files: Array<{ buffer: Buffer; originalname: string; mimetype: string; size?: number }>,
+    items: Array<Record<string, any>>,
+    uploaderId?: string,
+  ) {
+    if (!files || files.length === 0) {
+      throw new BadRequestException('At least one file is required.');
+    }
+    if (!Array.isArray(items) || items.length !== files.length) {
+      throw new BadRequestException('Metadata items array must match uploaded files count.');
+    }
+
+    const succeeded: any[] = [];
+    const failed: any[] = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const meta = items[i] || {};
+      const certName = String(meta.certificate_name || meta.name || '').trim();
+      const origName = f.originalname || `certificate-${i + 1}.pdf`;
+
+      if (!certName) {
+        failed.push({
+          index: i,
+          original_filename: origName,
+          status: 'FAILED',
+          error: 'Certificate name is required.',
+        });
+        continue;
+      }
+
+      let savedUrl: string | undefined;
+      try {
+        savedUrl = await this.localStorageService.saveFile(f.buffer, origName, f.mimetype);
+
+        const created = await this.create(
+          {
+            name: certName,
+            certificate_name: certName,
+            file_url: savedUrl,
+            file_type:
+              meta.file_type ||
+              (String(f.mimetype || '').includes('pdf') ? 'PDF' : 'IMAGE'),
+            file_size: f.size || f.buffer?.length || 0,
+            category: 'CERTIFICATE',
+            is_historical: true,
+            certificate_number: meta.certificate_number || '',
+            certificate_type: meta.certificate_type || '',
+            issuing_authority: meta.issuing_authority || '',
+            notification_lead_days:
+              meta.notification_lead_days !== undefined ? meta.notification_lead_days : 30,
+            client_id: meta.client_id || '',
+            project_id: meta.project_id || '',
+            issue_date: meta.issue_date || meta.test_date || '',
+            test_date: meta.issue_date || meta.test_date || '',
+            expiry_date: meta.expiry_date || '',
+            notes: meta.notes || '',
+          },
+          uploaderId,
+        );
+
+        succeeded.push({
+          index: i,
+          original_filename: origName,
+          status: 'SUCCESS',
+          document: created,
+          compliance: (created as any).compliance || null,
+          computed_status: (created as any).computed_status || 'ACTIVE',
+        });
+      } catch (err: any) {
+        if (savedUrl) {
+          await this.localStorageService.rollbackSavedFile(savedUrl).catch(() => {});
+        }
+        failed.push({
+          index: i,
+          original_filename: origName,
+          status: 'FAILED',
+          error: err?.message || 'Failed to upload certificate.',
+        });
+      }
+    }
+
+    return {
+      total: files.length,
+      succeeded_count: succeeded.length,
+      failed_count: failed.length,
+      succeeded,
+      failed,
+    };
   }
 
   async delete(id: string) {

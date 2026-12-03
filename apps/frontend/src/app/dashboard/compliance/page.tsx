@@ -14,20 +14,33 @@ interface Client {
   name: string;
 }
 
+interface ProjectOption {
+  id: string;
+  name: string;
+  client_id?: string;
+}
+
 interface Compliance {
   id: string;
   compliance_type: string;
+  certificate_name?: string;
   reference_number?: string;
+  issuing_authority?: string;
   issue_date?: string;
   expiry_date?: string;
   renewal_cycle_days: number;
+  notification_lead_days?: number;
+  description?: string;
+  is_historical?: boolean;
   status: string;
   client?: Client;
+  project?: { id: string; name: string };
 }
 
 export default function CompliancePage() {
   const [compliances, setCompliances] = useState<Compliance[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -42,11 +55,17 @@ export default function CompliancePage() {
 
   const [formData, setFormData] = useState({
     client_id: "",
+    project_id: "",
     compliance_type: "",
+    certificate_name: "",
     reference_number: "",
+    issuing_authority: "",
     issue_date: "",
     expiry_date: "",
     renewal_cycle_days: 365,
+    notification_lead_days: 30,
+    description: "",
+    is_historical: false,
     status: "ACTIVE"
   });
 
@@ -61,21 +80,26 @@ export default function CompliancePage() {
     }
     setLoading(true);
     try {
-      // Parallel fetch for compliances and clients
-      const [compRes, clientRes] = await Promise.all([
+      // Parallel fetch for compliances, clients, and projects
+      const [compRes, clientRes, projectRes] = await Promise.all([
         fetch(`${API_BASE_URL}/compliance`, {
           headers: { Authorization: `Bearer ${token}` }
         }),
         fetch(`${API_BASE_URL}/clients`, {
+          headers: { Authorization: `Bearer ${token}` }
+        }),
+        fetch(`${API_BASE_URL}/projects`, {
           headers: { Authorization: `Bearer ${token}` }
         })
       ]);
 
       const compData = await compRes.json();
       const clientData = await clientRes.json();
+      const projectData = await projectRes.json();
 
       if (Array.isArray(compData)) setCompliances(compData);
       if (Array.isArray(clientData)) setClients(clientData);
+      if (Array.isArray(projectData)) setProjects(projectData);
 
     } catch (e) {
       console.error("Data fetch error:", e);
@@ -99,9 +123,11 @@ export default function CompliancePage() {
         },
         body: JSON.stringify({
           ...formData,
+          project_id: formData.project_id || undefined,
           renewal_cycle_days: Number(formData.renewal_cycle_days),
-          issue_date: formData.issue_date ? new Date(formData.issue_date).toISOString() : null,
-          expiry_date: formData.expiry_date ? new Date(formData.expiry_date).toISOString() : null,
+          notification_lead_days: Number(formData.notification_lead_days),
+          issue_date: formData.issue_date ? new Date(formData.issue_date).toISOString() : undefined,
+          expiry_date: formData.expiry_date ? new Date(formData.expiry_date).toISOString() : undefined,
         })
       });
 
@@ -109,11 +135,17 @@ export default function CompliancePage() {
         setOpen(false);
         setFormData({
           client_id: "",
+          project_id: "",
           compliance_type: "",
+          certificate_name: "",
           reference_number: "",
+          issuing_authority: "",
           issue_date: "",
           expiry_date: "",
           renewal_cycle_days: 365,
+          notification_lead_days: 30,
+          description: "",
+          is_historical: false,
           status: "ACTIVE"
         });
         fetchData();
@@ -208,12 +240,38 @@ export default function CompliancePage() {
                   </div>
 
                   <div className="space-y-2">
+                    <Label className="text-foreground/80">Project (Optional)</Label>
+                    <select 
+                      value={formData.project_id}
+                      onChange={(e) => setFormData({...formData, project_id: e.target.value})}
+                      className="w-full h-10 bg-background border border-border rounded-md text-foreground focus:ring-2 focus:ring-emerald-500 focus:outline-none appearance-none px-3"
+                    >
+                      <option value="">General / All Projects</option>
+                      {projects
+                        .filter((p) => !formData.client_id || p.client_id === formData.client_id)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-foreground/80">Certificate Name</Label>
+                    <Input 
+                      placeholder="e.g. Overhead Crane Load Test 2024"
+                      value={formData.certificate_name}
+                      onChange={(e) => setFormData({...formData, certificate_name: e.target.value})}
+                      className="bg-background border-border text-foreground placeholder:text-muted-foreground"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
                     <Label className="text-foreground/80">Compliance Category *</Label>
                     <div className="relative">
                       <ShieldCheck className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
                       <Input 
                         required
-                        placeholder="e.g. Fire Safety, ISO 9001"
+                        placeholder="e.g. Fire Safety, ISO 9001, TPI Lifting"
                         value={formData.compliance_type}
                         onChange={(e) => setFormData({...formData, compliance_type: e.target.value})}
                         className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground"
@@ -222,7 +280,7 @@ export default function CompliancePage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-foreground/80">Reference / License Number</Label>
+                    <Label className="text-foreground/80">Certificate / Reference Number</Label>
                     <div className="relative">
                       <Hash className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
                       <Input 
@@ -233,13 +291,23 @@ export default function CompliancePage() {
                       />
                     </div>
                   </div>
+
+                  <div className="space-y-2">
+                    <Label className="text-foreground/80">Issuing Authority</Label>
+                    <Input 
+                      placeholder="e.g. Directorate of Factories / Global Safety Solution"
+                      value={formData.issuing_authority}
+                      onChange={(e) => setFormData({...formData, issuing_authority: e.target.value})}
+                      className="bg-background border-border text-foreground placeholder:text-muted-foreground"
+                    />
+                  </div>
                 </div>
 
                 {/* Lifecycle Info */}
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label className="text-foreground/80">Issue Date</Label>
+                      <Label className="text-foreground/80">Original Issue Date</Label>
                       <div className="relative">
                         <Calendar className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
                         <Input 
@@ -251,7 +319,7 @@ export default function CompliancePage() {
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <Label className="text-foreground/80">Expiry Date</Label>
+                      <Label className="text-foreground/80">Original Expiry Date</Label>
                       <div className="relative">
                         <Calendar className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
                         <Input 
@@ -264,30 +332,39 @@ export default function CompliancePage() {
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <Label className="text-foreground/80">Renewal Cycle (Days)</Label>
-                    <div className="relative">
-                      <Clock className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label className="text-foreground/80">Renewal Cycle (Days)</Label>
+                      <div className="relative">
+                        <Clock className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                        <Input 
+                          type="number"
+                          value={formData.renewal_cycle_days}
+                          onChange={(e) => setFormData({...formData, renewal_cycle_days: Number(e.target.value)})}
+                          className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-foreground/80">Lead Alert (Days)</Label>
                       <Input 
                         type="number"
-                        value={formData.renewal_cycle_days}
-                        onChange={(e) => setFormData({...formData, renewal_cycle_days: Number(e.target.value)})}
-                        className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground"
+                        min={0}
+                        value={formData.notification_lead_days}
+                        onChange={(e) => setFormData({...formData, notification_lead_days: Number(e.target.value)})}
+                        className="bg-background border-border text-foreground"
                       />
                     </div>
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-foreground/80">Initial Status</Label>
-                    <select 
-                      value={formData.status}
-                      onChange={(e) => setFormData({...formData, status: e.target.value})}
-                      className="w-full h-10 bg-background border border-border rounded-md text-foreground focus:ring-2 focus:ring-emerald-500 focus:outline-none appearance-none px-3"
-                    >
-                      <option value="ACTIVE">ACTIVE</option>
-                      <option value="PENDING">PENDING</option>
-                      <option value="EXPIRED">EXPIRED</option>
-                    </select>
+                    <Label className="text-foreground/80">Remarks / Description</Label>
+                    <Input 
+                      placeholder="Optional inspection notes..."
+                      value={formData.description}
+                      onChange={(e) => setFormData({...formData, description: e.target.value})}
+                      className="bg-background border-border text-foreground placeholder:text-muted-foreground"
+                    />
                   </div>
                 </div>
               </div>
@@ -475,9 +552,25 @@ export default function CompliancePage() {
                     {c.client?.name || 'N/A'}
                   </td>
                   <td className="px-6 py-4 text-foreground/80">
-                    <div className="flex items-center gap-2">
-                      <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      {c.compliance_type}
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center gap-2">
+                        <div className={`w-1.5 h-1.5 rounded-full ${
+                          c.status === 'ACTIVE' ? 'bg-emerald-500' : c.status === 'EXPIRING' ? 'bg-amber-500' : 'bg-rose-500'
+                        }`} />
+                        <span>{c.certificate_name || c.compliance_type}</span>
+                        {c.is_historical && (
+                          <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border">
+                            Historical
+                          </span>
+                        )}
+                      </div>
+                      {(c.project?.name || c.issuing_authority) && (
+                        <span className="text-[10px] text-muted-foreground pl-3.5">
+                          {c.project?.name ? `${c.project.name}` : ''}
+                          {c.project?.name && c.issuing_authority ? ' • ' : ''}
+                          {c.issuing_authority ? `${c.issuing_authority}` : ''}
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-6 py-4">
@@ -486,13 +579,17 @@ export default function CompliancePage() {
                   <td className="px-6 py-4">
                     <div className="flex flex-col">
                       <span className="text-foreground/80">{c.expiry_date ? new Date(c.expiry_date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Indefinite'}</span>
-                      <span className="text-[10px] text-muted-foreground uppercase mt-0.5">Renews every {c.renewal_cycle_days} days</span>
+                      <span className="text-[10px] text-muted-foreground uppercase mt-0.5">
+                        Lead alert: {c.notification_lead_days ?? 30}d • Cycle: {c.renewal_cycle_days || 365}d
+                      </span>
                     </div>
                   </td>
                   <td className="px-6 py-4">
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ring-1 ${
                       c.status === 'ACTIVE' 
                         ? 'bg-emerald-500/10 text-emerald-500 ring-emerald-500/20' 
+                        : c.status === 'EXPIRING'
+                        ? 'bg-amber-500/10 text-amber-500 ring-amber-500/20'
                         : 'bg-rose-500/10 text-rose-500 ring-rose-500/20'
                     }`}>
                       {c.status}

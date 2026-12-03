@@ -46,7 +46,7 @@ export class NotificationsService {
     return this.prisma.notification.delete({ where: { id } });
   }
 
-  // Helper for broadcast to all admins
+  // Helper for broadcast strictly to active admin roles
   async notifyAdmins(
     title: string,
     message: string,
@@ -54,9 +54,22 @@ export class NotificationsService {
     link?: string,
   ) {
     const admins = await this.prisma.user.findMany({
-      // For now, let's notify the superadmin or anyone with high privilege
-      // Assuming email admin@globalsafety.com is the main admin
-      where: { is_active: true }, // Simplified for now
+      where: {
+        is_active: true,
+        OR: [
+          { email: { in: ['admin@globalsafety.com', 'amrvbloggers@gmail.com'] } },
+          {
+            roles: {
+              some: {
+                role: {
+                  name: { in: ['SUPER_ADMIN', 'ADMIN', 'ORGANIZATION_ADMIN', 'OFFICE_ADMIN'] },
+                },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
     });
 
     for (const admin of admins) {

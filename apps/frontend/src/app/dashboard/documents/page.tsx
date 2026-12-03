@@ -47,6 +47,7 @@ import {
   Pencil
 } from "lucide-react";
 import { InspectionImageVaultView } from "@/components/documents/InspectionImageVaultView";
+import { HistoricalBulkUploadModal } from "@/components/documents/HistoricalBulkUploadModal";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,6 +66,12 @@ interface Document {
   file_type: string;
   file_size: number;
   category: string;
+  certificate_number?: string;
+  certificate_type?: string;
+  issuing_authority?: string;
+  notification_lead_days?: number;
+  is_historical?: boolean;
+  computed_status?: string;
   notes?: string;
   test_date?: string;
   expiry_date?: string;
@@ -75,7 +82,7 @@ interface Document {
 }
 
 interface Client { id: string; name: string; }
-interface Project { id: string; name: string; }
+interface Project { id: string; name: string; client_id?: string; }
 
 interface VaultCertificateItem {
   id: string;
@@ -491,6 +498,8 @@ export default function DocumentVaultPage() {
     }
   };
 
+  const [bulkHistoricalOpen, setBulkHistoricalOpen] = useState(false);
+
   const [formData, setFormData] = useState({
     name: "",
     file_url: "",
@@ -499,6 +508,11 @@ export default function DocumentVaultPage() {
     category: "CERTIFICATE",
     client_id: "",
     project_id: "",
+    certificate_number: "",
+    certificate_type: "",
+    issuing_authority: "",
+    notification_lead_days: "30",
+    is_historical: false,
     test_date: "",
     expiry_date: "",
     notes: ""
@@ -597,7 +611,11 @@ export default function DocumentVaultPage() {
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token || !selectedFile) {
-      alert("Please select a file to upload.");
+      toast.error("Please select a file to upload.");
+      return;
+    }
+    if (formData.test_date && formData.expiry_date && formData.expiry_date < formData.test_date) {
+      toast.error("Expiry date cannot be earlier than original issue date.");
       return;
     }
     setSubmitting(true);
@@ -605,16 +623,26 @@ export default function DocumentVaultPage() {
     const formDataToSend = new FormData();
     formDataToSend.append('file', selectedFile);
     formDataToSend.append('name', formData.name);
-    formDataToSend.append('category', formData.category);
+    formDataToSend.append('category', formData.is_historical ? 'CERTIFICATE' : formData.category);
     formDataToSend.append('file_type', formData.file_type);
     formDataToSend.append('client_id', formData.client_id);
     formDataToSend.append('project_id', formData.project_id);
+    formDataToSend.append('certificate_number', formData.certificate_number);
+    formDataToSend.append('certificate_type', formData.certificate_type);
+    formDataToSend.append('issuing_authority', formData.issuing_authority);
+    formDataToSend.append('notification_lead_days', formData.notification_lead_days || '30');
+    formDataToSend.append('is_historical', String(formData.is_historical));
     formDataToSend.append('test_date', formData.test_date);
+    formDataToSend.append('issue_date', formData.test_date);
     formDataToSend.append('expiry_date', formData.expiry_date);
     formDataToSend.append('notes', formData.notes);
 
+    const endpoint = formData.is_historical
+      ? `${API_BASE_URL}/documents/historical-certificate`
+      : `${API_BASE_URL}/documents`;
+
     try {
-      const res = await fetch(`${API_BASE_URL}/documents`, {
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`
@@ -622,13 +650,38 @@ export default function DocumentVaultPage() {
         body: formDataToSend
       });
       if (res.ok) {
+        toast.success(
+          formData.is_historical
+            ? "Historical certificate uploaded & synced to Compliance!"
+            : "Document uploaded to Digital Vault!",
+        );
         setOpen(false);
-        setFormData({ name: "", file_url: "", file_type: "PDF", file_size: 0, category: "CERTIFICATE", client_id: "", project_id: "", test_date: "", expiry_date: "", notes: "" });
+        setFormData({
+          name: "",
+          file_url: "",
+          file_type: "PDF",
+          file_size: 0,
+          category: "CERTIFICATE",
+          client_id: "",
+          project_id: "",
+          certificate_number: "",
+          certificate_type: "",
+          issuing_authority: "",
+          notification_lead_days: "30",
+          is_historical: false,
+          test_date: "",
+          expiry_date: "",
+          notes: ""
+        });
         setSelectedFile(null);
         fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || "Failed to upload document.");
       }
     } catch (e) {
       console.error(e);
+      toast.error("Network error while uploading document.");
     } finally {
       setSubmitting(false);
     }
@@ -839,103 +892,163 @@ export default function DocumentVaultPage() {
           </Button>
 
           {!isClient && (
-            <Dialog open={open} onOpenChange={setOpen}>
-              <DialogTrigger asChild>
-                <Button className="bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-500/20 px-4 sm:px-5 h-11 transition-all active:scale-95 border-0 rounded-xl text-xs sm:text-sm whitespace-nowrap flex-1 sm:flex-initial justify-center">
-                  <FilePlus className="w-4 h-4 mr-1.5 shrink-0" /> Deposit Document
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-[600px] w-[95vw] sm:w-full bg-card border-border text-foreground shadow-2xl rounded-3xl max-h-[85vh] overflow-y-auto p-4 sm:p-6 relative">
-                <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-600" />
-                <DialogHeader>
-                  <DialogTitle className="text-xl sm:text-2xl font-bold">Secure Document Deposit</DialogTitle>
-                  <DialogDescription className="text-muted-foreground text-xs sm:text-sm">Register a new document in the centralized safety registry.</DialogDescription>
-                </DialogHeader>
-                <form onSubmit={handleUpload} className="space-y-4 mt-4">
-                  <div className="space-y-2">
-                    <Label>Document Name / Title *</Label>
-                    <Input required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} placeholder="e.g. Fire Safety Certificate 2026" className="bg-background border-border text-foreground" />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label>Category</Label>
-                      <select value={formData.category} onChange={(e) => setFormData({ ...formData, category: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
-                        <option value="CERTIFICATE">CERTIFICATE</option>
-                        <option value="REPORT">AUDIT REPORT</option>
-                        <option value="CONTRACT">CONTRACT / SLA</option>
-                        <option value="INVOICE">INVOICE</option>
-                        <option value="OTHER">OTHER</option>
-                      </select>
-                    </div>
-                    <div className="space-y-2">
-                      <Label>File Type</Label>
-                      <select value={formData.file_type} onChange={(e) => setFormData({ ...formData, file_type: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
-                        <option value="PDF">PDF Document</option>
-                        <option value="IMAGE">Image / JPEG</option>
-                        <option value="DOC">Word Document</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Upload Document File *</Label>
-                    <div className="relative group cursor-pointer">
+            <>
+              <Button
+                type="button"
+                onClick={() => setBulkHistoricalOpen(true)}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-500/20 px-4 sm:px-5 h-11 transition-all active:scale-95 border-0 rounded-xl text-xs sm:text-sm whitespace-nowrap flex-1 sm:flex-initial justify-center"
+              >
+                <History className="w-4 h-4 mr-1.5 shrink-0" /> Historical Certificate
+              </Button>
+              <Dialog open={open} onOpenChange={setOpen}>
+                <DialogTrigger asChild>
+                  <Button
+                    onClick={() =>
+                      setFormData((prev) => ({ ...prev, is_historical: false }))
+                    }
+                    className="bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-lg shadow-blue-500/20 px-4 sm:px-5 h-11 transition-all active:scale-95 border-0 rounded-xl text-xs sm:text-sm whitespace-nowrap flex-1 sm:flex-initial justify-center"
+                  >
+                    <FilePlus className="w-4 h-4 mr-1.5 shrink-0" /> Deposit Document
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-[660px] w-[95vw] sm:w-full bg-card border-border text-foreground shadow-2xl rounded-3xl max-h-[88vh] overflow-y-auto p-4 sm:p-6 relative">
+                  <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-600" />
+                  <DialogHeader>
+                    <DialogTitle className="text-xl sm:text-2xl font-bold flex items-center gap-2">
+                      {formData.is_historical ? "Upload Historical Certificate" : "Secure Document Deposit"}
+                    </DialogTitle>
+                    <DialogDescription className="text-muted-foreground text-xs sm:text-sm">
+                      {formData.is_historical
+                        ? "Import previously issued certificates (e.g., 2022–2025) preserving original issue/expiry dates and syncing to Compliance."
+                        : "Register a new document in the centralized safety registry."}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleUpload} className="space-y-4 mt-4">
+                    <label className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 cursor-pointer select-none">
                       <input
-                        type="file"
-                        required
-                        onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
-                        className="absolute inset-0 opacity-0 cursor-pointer z-10"
+                        type="checkbox"
+                        checked={formData.is_historical}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            is_historical: e.target.checked,
+                            category: e.target.checked ? "CERTIFICATE" : formData.category,
+                          })
+                        }
+                        className="w-4 h-4 accent-emerald-600 rounded"
                       />
-                      <div className="w-full h-24 bg-background border-2 border-dashed border-border rounded-xl flex flex-col items-center justify-center group-hover:border-blue-500/50 transition-all">
-                        <FilePlus className="w-6 h-6 text-muted-foreground mb-2 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
-                        <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest text-center px-2 truncate max-w-full">
-                          {selectedFile ? selectedFile.name : "Select or Drop File"}
-                        </span>
+                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                        Historical Certificate Import (tracks Certificate No., Authority, Original Dates & syncs to Compliance)
+                      </span>
+                    </label>
+
+                    <div className="space-y-2">
+                      <Label>{formData.is_historical ? "Certificate Name *" : "Document Name / Title *"}</Label>
+                      <Input required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} placeholder="e.g. Fire Safety Certificate 2023" className="bg-background border-border text-foreground" />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <Label>Category</Label>
+                        <select value={formData.is_historical ? "CERTIFICATE" : formData.category} disabled={formData.is_historical} onChange={(e) => setFormData({ ...formData, category: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
+                          <option value="CERTIFICATE">CERTIFICATE</option>
+                          <option value="REPORT">AUDIT REPORT</option>
+                          <option value="CONTRACT">CONTRACT / SLA</option>
+                          <option value="INVOICE">INVOICE</option>
+                          <option value="OTHER">OTHER</option>
+                        </select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label>File Type</Label>
+                        <select value={formData.file_type} onChange={(e) => setFormData({ ...formData, file_type: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
+                          <option value="PDF">PDF Document</option>
+                          <option value="IMAGE">Image / JPEG</option>
+                          <option value="DOC">Word Document</option>
+                        </select>
                       </div>
                     </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                    {(formData.is_historical || formData.category === "CERTIFICATE") && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-xl bg-muted/30 border border-border/60">
+                        <div className="space-y-2">
+                          <Label className="text-xs">Certificate Number</Label>
+                          <Input value={formData.certificate_number} onChange={(e) => setFormData({ ...formData, certificate_number: e.target.value })} placeholder="e.g. GSS/2023/0142" className="bg-background border-border text-foreground font-mono" />
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-xs">Certificate Type</Label>
+                          <Input value={formData.certificate_type} onChange={(e) => setFormData({ ...formData, certificate_type: e.target.value })} placeholder="e.g. TPI Lifting / Fire NOC / Calibration" className="bg-background border-border text-foreground" />
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-xs">Issuing Authority</Label>
+                          <Input value={formData.issuing_authority} onChange={(e) => setFormData({ ...formData, issuing_authority: e.target.value })} placeholder="e.g. Global Safety Solution" className="bg-background border-border text-foreground" />
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-xs">Notification Lead Time (Days)</Label>
+                          <Input type="number" min={0} value={formData.notification_lead_days} onChange={(e) => setFormData({ ...formData, notification_lead_days: e.target.value })} placeholder="30" className="bg-background border-border text-foreground font-mono" />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-2">
-                      <Label>Link to Client</Label>
-                      <select value={formData.client_id} onChange={(e) => setFormData({ ...formData, client_id: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
-                        <option value="">None (General)</option>
-                        {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
+                      <Label>Upload Document File *</Label>
+                      <div className="relative group cursor-pointer">
+                        <input
+                          type="file"
+                          required
+                          onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                          className="absolute inset-0 opacity-0 cursor-pointer z-10"
+                        />
+                        <div className="w-full h-24 bg-background border-2 border-dashed border-border rounded-xl flex flex-col items-center justify-center group-hover:border-blue-500/50 transition-all">
+                          <FilePlus className="w-6 h-6 text-muted-foreground mb-2 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+                          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest text-center px-2 truncate max-w-full">
+                            {selectedFile ? selectedFile.name : "Select or Drop File"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <Label>Link to Client</Label>
+                        <select value={formData.client_id} onChange={(e) => setFormData({ ...formData, client_id: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
+                          <option value="">None (General)</option>
+                          {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                        </select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label>Link to Project</Label>
+                        <select value={formData.project_id} onChange={(e) => setFormData({ ...formData, project_id: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
+                          <option value="">None</option>
+                          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <Label>{formData.is_historical ? "Original Issue Date (Past Allowed)" : "Issue / Test Date"}</Label>
+                        <Input type="date" value={formData.test_date} onChange={(e) => setFormData({ ...formData, test_date: e.target.value })} className="bg-background border-border text-foreground" />
+                      </div>
+                      <div className="space-y-2">
+                        <Label>{formData.is_historical ? "Original Expiry Date (Past Allowed)" : "Expiry Date"}</Label>
+                        <Input type="date" value={formData.expiry_date} onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })} className="bg-background border-border text-foreground" />
+                      </div>
                     </div>
                     <div className="space-y-2">
-                      <Label>Link to Project</Label>
-                      <select value={formData.project_id} onChange={(e) => setFormData({ ...formData, project_id: e.target.value })} className="w-full bg-background border border-border rounded-md h-10 px-3 text-sm text-foreground">
-                        <option value="">None</option>
-                        {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-                      </select>
+                      <Label>Description / Remarks</Label>
+                      <textarea
+                        value={formData.notes}
+                        onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                        placeholder="e.g. Historical certificate issued in 2023 for Area 3..."
+                        className="w-full bg-background border border-border rounded-xl p-3 text-sm text-foreground focus:ring-1 focus:ring-blue-500 focus:outline-none min-h-[80px] resize-none"
+                      />
                     </div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label>Test Date</Label>
-                      <Input type="date" value={formData.test_date} onChange={(e) => setFormData({ ...formData, test_date: e.target.value })} className="bg-background border-border text-foreground" />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Expiry Date</Label>
-                      <Input type="date" value={formData.expiry_date} onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })} className="bg-background border-border text-foreground" />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Internal Notes / Context</Label>
-                    <textarea
-                      value={formData.notes}
-                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                      placeholder="e.g. Area 3 mechanical inspection clearance certificate..."
-                      className="w-full bg-background border border-border rounded-xl p-3 text-sm text-foreground focus:ring-1 focus:ring-blue-500 focus:outline-none min-h-[80px] resize-none"
-                    />
-                  </div>
-                  <DialogFooter className="pt-4">
-                    <Button type="submit" disabled={submitting} className="bg-blue-600 hover:bg-blue-500 text-white font-bold w-full h-11 sm:h-12 border-0">
-                      {submitting ? "Encrypting & Storing..." : "Commit to Vault"}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
+                    <DialogFooter className="pt-4">
+                      <Button type="submit" disabled={submitting} className="bg-blue-600 hover:bg-blue-500 text-white font-bold w-full h-11 sm:h-12 border-0">
+                        {submitting ? "Uploading & Syncing..." : formData.is_historical ? "Upload Historical Certificate" : "Commit to Vault"}
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            </>
           )}
         </div>
       </div>
@@ -1406,13 +1519,13 @@ export default function DocumentVaultPage() {
                     (d.client?.name || "").toLowerCase().includes(q) ||
                     (d.project?.name || "").toLowerCase().includes(q);
                 }).map((doc) => {
-                  // Compute dynamic status
-                  let status = "ACTIVE";
-                  if (doc.expiry_date) {
+                  // Compute dynamic status preferring backend IST calculation
+                  let status = doc.computed_status === "EXPIRING" ? "DUE_SOON" : (doc.computed_status || "ACTIVE");
+                  if (!doc.computed_status && doc.expiry_date) {
                     const exp = new Date(doc.expiry_date).getTime();
                     const now = new Date().getTime();
                     if (exp < now) status = "EXPIRED";
-                    else if (exp - now <= 30 * 24 * 60 * 60 * 1000) status = "DUE_SOON";
+                    else if (exp - now <= (doc.notification_lead_days ?? 30) * 24 * 60 * 60 * 1000) status = "DUE_SOON";
                   }
 
                   return (
@@ -1423,7 +1536,19 @@ export default function DocumentVaultPage() {
                             {doc.file_type === 'PDF' ? <FileDigit className="w-5 h-5 text-rose-600 dark:text-rose-400" /> : <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400" />}
                           </div>
                           <div>
-                            <div className="text-foreground font-bold max-w-[200px] truncate">{doc.name}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-foreground font-bold max-w-[200px] truncate">{doc.name}</span>
+                              {doc.is_historical && (
+                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                                  Historical
+                                </span>
+                              )}
+                            </div>
+                            {doc.certificate_number && (
+                              <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
+                                Cert No: {doc.certificate_number}{doc.issuing_authority ? ` • ${doc.issuing_authority}` : ""}
+                              </div>
+                            )}
                             {doc.notes && (
                               <div className="text-muted-foreground text-[10px] italic mt-0.5 line-clamp-1 max-w-[220px]" title={stripHtml(doc.notes)}>
                                 "{stripHtml(doc.notes)}"
@@ -1447,8 +1572,9 @@ export default function DocumentVaultPage() {
                       </td>
                       <td className="px-6 py-5">
                         <div className="space-y-1 text-xs">
-                          <div><span className="text-muted-foreground">Test:</span> <span className="font-semibold">{doc.test_date ? new Date(doc.test_date).toLocaleDateString() : 'N/A'}</span></div>
-                          <div><span className="text-muted-foreground">Expiry:</span> <span className="font-semibold">{doc.expiry_date ? new Date(doc.expiry_date).toLocaleDateString() : 'N/A'}</span></div>
+                          <div><span className="text-muted-foreground">Issued:</span> <span className="font-semibold">{doc.test_date ? new Date(doc.test_date).toLocaleDateString('en-IN') : 'N/A'}</span></div>
+                          <div><span className="text-muted-foreground">Expiry:</span> <span className="font-semibold">{doc.expiry_date ? new Date(doc.expiry_date).toLocaleDateString('en-IN') : 'N/A'}</span></div>
+                          <div className="text-[10px] text-muted-foreground">Uploaded: {new Date(doc.created_at).toLocaleDateString('en-IN')}</div>
                         </div>
                       </td>
                       <td className="px-6 py-5">
@@ -1962,6 +2088,20 @@ export default function DocumentVaultPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <HistoricalBulkUploadModal
+        open={bulkHistoricalOpen}
+        onOpenChange={setBulkHistoricalOpen}
+        token={token}
+        clients={clients}
+        projects={projects}
+        onClientCreated={(newClient) =>
+          setClients((prev) =>
+            [...prev, newClient].sort((a, b) => a.name.localeCompare(b.name)),
+          )
+        }
+        onUploadedSuccess={fetchData}
+      />
 
     </div>
   );

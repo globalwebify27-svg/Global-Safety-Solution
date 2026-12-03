@@ -312,22 +312,30 @@ model ClientContact {
 }
 
 model Compliance {
-  id                 String          @id @default(uuid()) @db.VarChar(36)
-  client_id          String          @db.VarChar(36)
-  compliance_type    String          @db.VarChar(100)
-  reference_number   String?         @db.VarChar(100)
-  issue_date         DateTime?       @db.Date
-  expiry_date        DateTime?       @db.Date
-  renewal_cycle_days Int?
-  status             String          @default("ACTIVE") @db.VarChar(50)
-  reminder_sent      Boolean         @default(false)
-  created_at         DateTime        @default(now()) @db.DateTime(6)
-  updated_at         DateTime        @updatedAt @db.DateTime(6)
-  logs               ComplianceLog[]
-  client             Client          @relation(fields: [client_id], references: [id], onDelete: Cascade)
-  documents          Document[]
+  id                     String          @id @default(uuid()) @db.VarChar(36)
+  client_id              String          @db.VarChar(36)
+  project_id             String?         @db.VarChar(36)
+  compliance_type        String          @db.VarChar(100)
+  certificate_name       String?         @db.VarChar(255)
+  reference_number       String?         @db.VarChar(100)
+  issuing_authority      String?         @db.VarChar(255)
+  issue_date             DateTime?       @db.Date
+  expiry_date            DateTime?       @db.Date
+  renewal_cycle_days     Int?
+  notification_lead_days Int?
+  description            String?         @db.Text
+  is_historical          Boolean         @default(false)
+  status                 String          @default("ACTIVE") @db.VarChar(50)
+  reminder_sent          Boolean         @default(false)
+  created_at             DateTime        @default(now()) @db.DateTime(6)
+  updated_at             DateTime        @updatedAt @db.DateTime(6)
+  logs                   ComplianceLog[]
+  client                 Client          @relation(fields: [client_id], references: [id], onDelete: Cascade)
+  project                Project?        @relation(fields: [project_id], references: [id], onDelete: SetNull)
+  documents              Document[]
 
   @@index([client_id], map: "compliances_client_id_fkey")
+  @@index([project_id], map: "compliances_project_id_fkey")
   @@map("compliances")
 }
 
@@ -347,15 +355,18 @@ model ComplianceLog {
 }
 
 model Reminder {
-  id                String   @id @default(uuid()) @db.VarChar(36)
-  reference_type    String   @db.VarChar(100)
-  reference_id      String   @db.VarChar(36)
-  reminder_date     DateTime @db.Date
+  id                String    @id @default(uuid()) @db.VarChar(36)
+  reference_type    String    @db.VarChar(100)
+  reference_id      String    @db.VarChar(36)
+  reminder_date     DateTime  @db.Date
   reminder_for_days Int
-  status            String   @default("PENDING") @db.VarChar(50)
-  created_at        DateTime @default(now()) @db.DateTime(6)
-  updated_at        DateTime @updatedAt @db.DateTime(6)
+  channel           String    @default("SYSTEM") @db.VarChar(30)
+  sent_at           DateTime? @db.DateTime(6)
+  status            String    @default("PENDING") @db.VarChar(50)
+  created_at        DateTime  @default(now()) @db.DateTime(6)
+  updated_at        DateTime  @updatedAt @db.DateTime(6)
 
+  @@unique([reference_type, reference_id, reminder_for_days, channel], map: "reminders_dedup_unique")
   @@map("reminders")
 }
 
@@ -375,6 +386,7 @@ model Project {
   created_at     DateTime          @default(now()) @db.DateTime(6)
   updated_at     DateTime          @updatedAt @db.DateTime(6)
   documents      Document[]
+  compliances    Compliance[]
   inspections    Inspection[]
   client         Client            @relation(fields: [client_id], references: [id], onDelete: Cascade)
   quotation      Quotation?        @relation(fields: [quotation_id], references: [id])
@@ -687,20 +699,25 @@ model Asset {
 }
 
 model Document {
-  id            String      @id @default(uuid()) @db.VarChar(36)
-  name          String      @db.VarChar(255)
-  file_url      String      @db.LongText
-  file_type     String      @db.VarChar(50)
-  file_size     Int
-  category      String      @db.VarChar(100)
-  client_id     String?     @db.VarChar(36)
-  project_id    String?     @db.VarChar(36)
-  compliance_id String?     @db.VarChar(36)
-  expiry_date   DateTime?   @db.Date
-  uploaded_by   String?     @db.VarChar(36)
-  created_at    DateTime    @default(now()) @db.DateTime(6)
-  updated_at    DateTime    @updatedAt @db.DateTime(6)
-  lead_id       String?     @db.VarChar(36)
+  id                     String    @id @default(uuid()) @db.VarChar(36)
+  name                   String    @db.VarChar(255)
+  file_url               String    @db.LongText
+  file_type              String    @db.VarChar(50)
+  file_size              Int
+  category               String    @db.VarChar(100)
+  certificate_number     String?   @db.VarChar(100)
+  certificate_type       String?   @db.VarChar(100)
+  issuing_authority      String?   @db.VarChar(255)
+  notification_lead_days Int?
+  is_historical          Boolean   @default(false)
+  client_id              String?   @db.VarChar(36)
+  project_id             String?   @db.VarChar(36)
+  compliance_id          String?   @db.VarChar(36)
+  expiry_date            DateTime? @db.Date
+  uploaded_by            String?   @db.VarChar(36)
+  created_at             DateTime  @default(now()) @db.DateTime(6)
+  updated_at             DateTime  @updatedAt @db.DateTime(6)
+  lead_id                String?   @db.VarChar(36)
   notes                         String?   @db.Text
   test_date                     DateTime? @db.Date
   delivery_receipt_url          String?   @db.LongText
@@ -716,6 +733,7 @@ model Document {
   uploader                      User?       @relation("DocumentUploader", fields: [uploaded_by], references: [id])
   receipt_uploader              User?       @relation("DeliveryReceiptUploader", fields: [delivery_receipt_uploaded_by], references: [id])
 
+  @@index([certificate_number], map: "documents_certificate_number_idx")
   @@index([client_id], map: "documents_client_id_fkey")
   @@index([compliance_id], map: "documents_compliance_id_fkey")
   @@index([lead_id], map: "documents_lead_id_fkey")

@@ -23,3 +23,102 @@ export function computeExpiryDate(issueDateInput: Date | string, validityPeriod:
 
   return expiryDate;
 }
+
+export type CertificateLifecycleStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED';
+
+const IST_OFFSET_MS = 330 * 60 * 1000; // UTC+05:30 (Asia/Kolkata)
+
+/**
+ * Returns the calendar date (YYYY-MM-DD) in Asia/Kolkata (IST).
+ */
+export function getTodayIstDateString(now: Date = new Date()): string {
+  const istShifted = new Date(now.getTime() + IST_OFFSET_MS);
+  const y = istShifted.getUTCFullYear();
+  const m = String(istShifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(istShifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Extracts a YYYY-MM-DD calendar date without UTC/local midnight off-by-one drift.
+ * - For date-only strings ("2026-06-15") or Prisma @db.Date midnight-UTC Dates ("2026-06-15T00:00:00.000Z"),
+ *   returns "2026-06-15".
+ * - For arbitrary timestamps, converts to Asia/Kolkata calendar date.
+ */
+export function toIstDateString(input: Date | string | null | undefined): string | null {
+  if (!input) return null;
+  if (typeof input === 'string') {
+    const clean = input.trim();
+    const dateOnlyMatch = clean.match(/^(\d{4}-\d{2}-\d{2})$/);
+    if (dateOnlyMatch) return dateOnlyMatch[1];
+    const midnightUtcMatch = clean.match(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.000)?Z$/);
+    if (midnightUtcMatch) return midnightUtcMatch[1];
+  }
+
+  const parsed = input instanceof Date ? input : new Date(input);
+  if (isNaN(parsed.getTime())) return null;
+
+  // Prisma returns MySQL @db.Date columns as UTC 00:00:00.000Z Date objects
+  if (
+    parsed.getUTCHours() === 0 &&
+    parsed.getUTCMinutes() === 0 &&
+    parsed.getUTCSeconds() === 0 &&
+    parsed.getUTCMilliseconds() === 0
+  ) {
+    const y = parsed.getUTCFullYear();
+    const m = String(parsed.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  return getTodayIstDateString(parsed);
+}
+
+/**
+ * Computes signed calendar day difference: (expiryDate - todayInIST).
+ * 0 = expires today, positive = days remaining, negative = days overdue.
+ */
+export function diffDaysFromIstToday(
+  expiryInput: Date | string,
+  now: Date = new Date(),
+): number | null {
+  const expiryStr = toIstDateString(expiryInput);
+  if (!expiryStr) return null;
+  const todayStr = getTodayIstDateString(now);
+
+  const [ey, em, ed] = expiryStr.split('-').map(Number);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const expUtc = Date.UTC(ey, em - 1, ed);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+
+  return Math.round((expUtc - todayUtc) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * Computes normalized lifecycle status (`ACTIVE`, `EXPIRING`, `EXPIRED`) using IST dates.
+ */
+export function computeCertificateStatus(
+  expiryInput: Date | string | null | undefined,
+  leadDays: number | null | undefined = 30,
+  now: Date = new Date(),
+): { status: CertificateLifecycleStatus; daysRemaining: number | null } {
+  if (!expiryInput) {
+    return { status: 'ACTIVE', daysRemaining: null };
+  }
+
+  const daysRemaining = diffDaysFromIstToday(expiryInput, now);
+  if (daysRemaining === null) {
+    return { status: 'ACTIVE', daysRemaining: null };
+  }
+
+  const normalizedLead =
+    typeof leadDays === 'number' && !isNaN(leadDays) && leadDays >= 0 ? leadDays : 30;
+
+  if (daysRemaining < 0) {
+    return { status: 'EXPIRED', daysRemaining };
+  }
+  if (daysRemaining <= normalizedLead) {
+    return { status: 'EXPIRING', daysRemaining };
+  }
+  return { status: 'ACTIVE', daysRemaining };
+}
