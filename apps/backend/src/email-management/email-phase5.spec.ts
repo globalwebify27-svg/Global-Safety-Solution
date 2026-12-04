@@ -430,6 +430,27 @@ describe('Phase 5: Email Template Audit, Full Editor, SMTP Security & Gmail Comp
     );
 
     expect(decrypt(encrypt('roundtrip-test'))).toBe('roundtrip-test');
+
+    // Gmail App Password spaces & accidental leading bullets should be stripped cleanly
+    await emailManagementService.upsertSmtpConfig({
+      host: ' smtp.gmail.com ',
+      port: 587,
+      username: ' mailer@globalsafetysolution.in ',
+      password_encrypted: '••••••••••••abcd efgh ijkl mnop',
+      sender_email: 'mailer@globalsafetysolution.in',
+      sender_name: 'GSS Mailer',
+      encryption_type: 'TLS',
+      is_active: true,
+    });
+    expect(decrypt(smtpStore[0].password_encrypted)).toBe('abcdefghijklmnop');
+
+    mockCreateTransport.mockReturnValueOnce({
+      sendMail: jest.fn(),
+      verify: jest.fn(async () => {
+        throw new Error('Invalid login: 535-5.7.8 Username and Password not accepted');
+      }),
+    });
+    await expect(mailService.verifyConnection()).rejects.toThrow(/App Password/);
   });
 
   it('AUTO-P5-08: supports customizing default templates, restoring factory defaults, and sending template test emails', async () => {

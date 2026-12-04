@@ -46,6 +46,8 @@ export default function EmailManagementPage() {
   const [loading, setLoading] = useState(true);
 
   // 1. SMTP Config State
+  const [hasSavedSmtpPassword, setHasSavedSmtpPassword] = useState(false);
+
   const [smtpConfig, setSmtpConfig] = useState({
     host: "",
     port: 587,
@@ -311,7 +313,11 @@ export default function EmailManagementPage() {
         fetch(`${API_BASE_URL}/whatsapp-templates`, { headers }),
       ]);
  
-      if (smtpRes.ok) setSmtpConfig(await smtpRes.json());
+      if (smtpRes.ok) {
+        const sData = await smtpRes.json();
+        setHasSavedSmtpPassword(Boolean(sData?.password_encrypted));
+        setSmtpConfig({ ...sData, password_encrypted: "" });
+      }
       if (tplRes.ok) setTemplates(await tplRes.json());
       if (brandRes.ok) setBranding(await brandRes.json());
       if (ruleRes.ok) setRules(await ruleRes.json());
@@ -448,18 +454,34 @@ export default function EmailManagementPage() {
 
   const handleSaveSmtp = async () => {
     try {
+      const payload = {
+        ...smtpConfig,
+        host: smtpConfig.host.trim(),
+        username: smtpConfig.username.trim(),
+        sender_email: smtpConfig.sender_email.trim(),
+        sender_name: smtpConfig.sender_name.trim(),
+        password_encrypted: smtpConfig.password_encrypted
+          ? smtpConfig.password_encrypted
+          : hasSavedSmtpPassword
+          ? "••••••••••••"
+          : "",
+      };
       const res = await fetch(`${API_BASE_URL}/email-management/smtp`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(smtpConfig),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
+        const saved = await res.json();
+        setHasSavedSmtpPassword(Boolean(saved?.password_encrypted));
+        setSmtpConfig({ ...saved, password_encrypted: "" });
         toast.success("SMTP Configuration saved successfully!");
       } else {
-        toast.error("Failed to save SMTP Configuration");
+        const err = await res.json().catch(() => ({}));
+        toast.error(err?.message || "Failed to save SMTP Configuration");
       }
     } catch {
       toast.error("Connection error saving SMTP configuration");
@@ -822,14 +844,24 @@ export default function EmailManagementPage() {
 
             <div className="space-y-2">
               <label className="text-xs font-bold text-muted-foreground uppercase">
-                SMTP Password (Encrypted)
+                SMTP Password {hasSavedSmtpPassword ? "(Saved)" : "(Encrypted)"}
               </label>
               <Input
                 type="password"
+                autoComplete="new-password"
                 value={smtpConfig.password_encrypted}
                 onChange={(e) => setSmtpConfig({ ...smtpConfig, password_encrypted: e.target.value })}
-                placeholder="••••••••••••••••"
+                placeholder={
+                  hasSavedSmtpPassword
+                    ? "Saved securely — leave blank to keep, or enter new password"
+                    : "Enter SMTP / 16-char Gmail App Password"
+                }
               />
+              {smtpConfig.host?.toLowerCase().includes("gmail") && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Gmail requires a 16-character App Password (with 2-Step Verification enabled), not your normal Google password.
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -863,7 +895,11 @@ export default function EmailManagementPage() {
               <label className="text-xs font-bold text-muted-foreground uppercase">Encryption Type</label>
               <select
                 value={smtpConfig.encryption_type}
-                onChange={(e) => setSmtpConfig({ ...smtpConfig, encryption_type: e.target.value })}
+                onChange={(e) => {
+                  const enc = e.target.value;
+                  const nextPort = enc === "SSL" ? 465 : enc === "NONE" ? 25 : 587;
+                  setSmtpConfig({ ...smtpConfig, encryption_type: enc, port: nextPort });
+                }}
                 className="w-full h-10 px-3 rounded-xl border border-border bg-background text-sm font-medium text-foreground outline-none"
               >
                 <option value="TLS">STARTTLS / TLS (Port 587)</option>

@@ -211,25 +211,31 @@ export class EmailManagementService implements OnModuleInit {
       })
       .catch(() => null);
 
-    const incomingPass = data.password_encrypted ?? data.password ?? '';
-    const isMaskedOrBlank =
-      !incomingPass ||
-      incomingPass === '••••••••••••' ||
-      String(incomingPass).startsWith('•••');
+    const host = String(data.host || '').trim();
+    const port = Number(data.port) || 587;
+    const username = String(data.username || '').trim();
+    const senderEmail = String(data.sender_email || '').trim();
+    const senderName = String(data.sender_name || '').trim();
+    const replyToEmail = data.reply_to_email ? String(data.reply_to_email).trim() : null;
 
-    const finalPassword = isMaskedOrBlank
+    const incomingPass = String(data.password_encrypted ?? data.password ?? '');
+    const strippedMask = incomingPass.replace(/^[•*]+/, '');
+    const isGmail = /gmail|googlemail/i.test(host);
+    const cleanedPass = isGmail ? strippedMask.replace(/\s+/g, '') : strippedMask.trim();
+
+    const finalPassword = !cleanedPass
       ? existing?.password_encrypted || ''
-      : encrypt(String(incomingPass));
+      : encrypt(cleanedPass);
 
     const payload = {
-      host: data.host,
-      port: Number(data.port) || 587,
-      username: data.username,
+      host,
+      port,
+      username,
       password_encrypted: finalPassword,
-      sender_name: data.sender_name,
-      sender_email: data.sender_email,
-      reply_to_email: data.reply_to_email || null,
-      encryption_type: data.encryption_type || 'TLS',
+      sender_name: senderName,
+      sender_email: senderEmail,
+      reply_to_email: replyToEmail,
+      encryption_type: data.encryption_type || (port === 465 ? 'SSL' : 'TLS'),
       is_active: data.is_active !== undefined ? Boolean(data.is_active) : true,
     };
 

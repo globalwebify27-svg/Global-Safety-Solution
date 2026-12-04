@@ -37,17 +37,22 @@ export class MailService {
       throw new BadRequestException('SMTP is not configured. Please configure SMTP settings.');
     }
 
-    const isSecure = config.port === 465 || (config.encryption_type || '').toUpperCase() === 'SSL';
+    const host = String(config.host).trim();
+    const port = Number(config.port) || 587;
+    const enc = (config.encryption_type || '').toUpperCase();
+    const isSecure = port === 465 || (port !== 587 && port !== 25 && enc === 'SSL');
+    const isGmail = /gmail|googlemail/i.test(host);
 
-    const decryptedPass = decrypt(config.password_encrypted || '');
+    const rawDecrypted = decrypt(config.password_encrypted || '');
+    const cleanedPass = isGmail ? rawDecrypted.replace(/\s+/g, '') : rawDecrypted.trim();
 
     const transporter = nodemailer.createTransport({
-      host: config.host,
-      port: Number(config.port) || 587,
+      host,
+      port,
       secure: isSecure,
       auth: {
-        user: config.username,
-        pass: decryptedPass,
+        user: String(config.username).trim(),
+        pass: cleanedPass,
       },
       tls: {
         rejectUnauthorized: false, // Prevents self-signed SSL handshake failures in dev/staging
@@ -57,12 +62,23 @@ export class MailService {
     return { transporter, config };
   }
 
+  private formatSmtpError(error: any, config?: any): string {
+    const rawMsg = error?.message || 'Could not connect to SMTP server.';
+    if (/535|5\.7\.8|BadCredentials|Invalid login/i.test(rawMsg)) {
+      const account = config?.username ? ` for ${config.username}` : '';
+      return `SMTP Authentication Failed${account} (535 5.7.8 BadCredentials). If using Gmail, generate a fresh 16-character App Password (2-Step Verification required), paste it cleanly in Email Management -> SMTP Config, and click Save & Test Connection.`;
+    }
+    return rawMsg;
+  }
+
   /**
    * Verifies SMTP connection and authentication handshake.
    */
   async verifyConnection() {
+    let loadedConfig: any = null;
     try {
       const { transporter, config } = await this.getTransporterAndConfig();
+      loadedConfig = config;
       await transporter.verify();
       return {
         success: true,
@@ -71,12 +87,12 @@ export class MailService {
         port: config.port,
         sender_email: config.sender_email,
       };
-    } catch (error) {
+    } catch (error: any) {
       this.logger.error(`SMTP Connection Verification Failed: ${error.message}`);
       if (error instanceof BadRequestException) {
         throw error;
       }
-      throw new BadRequestException(`SMTP Connection Failed: ${error.message}`);
+      throw new BadRequestException(`SMTP Connection Failed: ${this.formatSmtpError(error, loadedConfig)}`);
     }
   }
 
@@ -117,7 +133,7 @@ export class MailService {
     } catch (error: any) {
       this.logger.error(`Failed to send email to ${options.to}: ${error.message}`);
       if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException(`SMTP Transmission Failed: ${error?.message || 'Could not connect to SMTP server.'}`);
+      throw new BadRequestException(`SMTP Transmission Failed: ${this.formatSmtpError(error, config)}`);
     }
   }
 
