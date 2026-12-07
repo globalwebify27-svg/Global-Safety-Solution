@@ -261,6 +261,19 @@ export class CertificatesService {
 
   async create(createCertificateDto: CreateCertificateDto) {
     const { issue_date, validity_period, metadata, ...rest } = createCertificateDto;
+
+    if (rest.inspection_id && this.prisma.inspection?.findUnique) {
+      const parentInspection = await this.prisma.inspection.findUnique({
+        where: { id: rest.inspection_id },
+        select: { id: true, status: true },
+      });
+      if (parentInspection && parentInspection.status !== 'COMPLETED') {
+        throw new BadRequestException(
+          'Official certificates can only be generated after the inspection is approved and marked COMPLETED by an administrator.',
+        );
+      }
+    }
+
     const issueDate = new Date(issue_date);
     const expiryDate = computeExpiryDate(issueDate, validity_period);
     const assetSnapshot = await this.getActiveCertificateConfigSnapshot();
@@ -283,6 +296,19 @@ export class CertificatesService {
         metaObj.cert_ref_no = item.cert_ref_no || rest.certificate_no;
         metaObj.cert_competency_no = item.cert_competency_no;
         metaObj.cert_test_date = item.cert_test_date;
+        if (!metaObj.template_id && item.cert_template_id) {
+          metaObj.template_id = item.cert_template_id;
+        }
+        if ((!metaObj.field_values || Object.keys(metaObj.field_values).length === 0) && item.cert_template_fields) {
+          try {
+            metaObj.field_values =
+              typeof item.cert_template_fields === 'string'
+                ? JSON.parse(item.cert_template_fields)
+                : item.cert_template_fields;
+          } catch (e) {
+            // Keep existing field_values fallback
+          }
+        }
       }
     }
 

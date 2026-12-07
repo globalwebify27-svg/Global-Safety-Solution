@@ -581,6 +581,10 @@ export default function FieldTasksPage() {
 
   const handleGenerateAllCertificates = async () => {
     if (!token || !selectedTask || !selectedTask.items) return;
+    if (selectedTask.status !== 'COMPLETED') {
+      toast.error("Official certificates can only be generated after Admin approval.");
+      return;
+    }
 
     const existingCertList = selectedTask.certificates || [];
     
@@ -1530,15 +1534,19 @@ export default function FieldTasksPage() {
                             toast.error(err.message || "Failed to generate certificate");
                           }
                         }}
-                        disabled={isItemCertGenerated}
+                        disabled={isItemCertGenerated || selectedTask.status !== 'COMPLETED'}
                         className={cn(
                           "font-bold h-9 text-xs rounded-xl flex items-center justify-center gap-2 px-4 shadow-sm transition-all",
-                          isItemCertGenerated
+                          isItemCertGenerated || selectedTask.status !== 'COMPLETED'
                             ? "bg-muted text-muted-foreground border border-border cursor-not-allowed"
                             : "bg-blue-600 hover:bg-blue-500 text-white"
                         )}
                       >
-                        {isItemCertGenerated ? "Certificate Generated" : "Generate Certificate"}
+                        {isItemCertGenerated
+                          ? "Certificate Generated"
+                          : selectedTask.status !== 'COMPLETED'
+                            ? "Awaiting Admin Approval"
+                            : "Generate Certificate"}
                       </Button>
                     </div>
                   </div>
@@ -1618,7 +1626,7 @@ export default function FieldTasksPage() {
                 + Issue new certificate
               </Button>
 
-              {(selectedTask?.items || []).length > 0 && (
+              {selectedTask.status === 'COMPLETED' && (selectedTask?.items || []).length > 0 && (
                 <Button
                   type="button"
                   onClick={handleGenerateAllCertificates}

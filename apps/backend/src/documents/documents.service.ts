@@ -36,6 +36,7 @@ export class DocumentsService {
 
       for (const cert of certificates) {
         if (!cert.inspection) continue;
+        if (cert.inspection.status && cert.inspection.status !== 'COMPLETED') continue;
         const clientId = cert.inspection.client_id;
         const projectId = cert.inspection.project_id || cert.inspection.work_order?.project_id || null;
         const fileUrl = cert.pdf_url || `/certificates/${cert.id}/pdf`;

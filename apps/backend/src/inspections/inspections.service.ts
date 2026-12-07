@@ -371,18 +371,37 @@ export class InspectionsService {
       rest.expenditure = totalExpenditure;
     }
 
-    // If status is changed away from COMPLETED, clean up existing certificate & compliance
+    // If status is changed away from COMPLETED, clean up existing certificate, compliance, and Digital Vault documents
     if (rest.status && rest.status !== 'COMPLETED') {
       const certs = await this.prisma.certificate.findMany({
-        where: { inspection_id: id }
+        where: { inspection_id: id },
       });
       for (const cert of certs) {
         await this.prisma.compliance.deleteMany({
-          where: { reference_number: cert.certificate_no }
+          where: { reference_number: cert.certificate_no },
+        });
+        const vaultOrConditions: any[] = [
+          { file_url: `/certificates/${cert.id}/pdf` },
+          { notes: { contains: cert.certificate_no } },
+        ];
+        if (cert.pdf_url) {
+          vaultOrConditions.push({ file_url: cert.pdf_url });
+        }
+        await this.prisma.document.deleteMany({
+          where: {
+            category: 'CERTIFICATE',
+            OR: vaultOrConditions,
+          },
         });
       }
+      await this.prisma.document.deleteMany({
+        where: {
+          category: 'CERTIFICATE',
+          file_url: `/inspections/${id}/certificate`,
+        },
+      });
       await this.prisma.certificate.deleteMany({
-        where: { inspection_id: id }
+        where: { inspection_id: id },
       });
     }
 
@@ -408,90 +427,131 @@ export class InspectionsService {
       },
     });
 
-    // If completed, trigger email and notification
+    // If completed, issue certificates (item-specific when equipment templates/refs exist, otherwise legacy inspection-level) and trigger notifications
     if (data.status === 'COMPLETED') {
-      // Create Certificate entry if it doesn't exist
-      const existingCert = await this.prisma.certificate.findFirst({
-        where: { inspection_id: id },
-      });
+      const itemCertCandidates = (inspection.items || []).filter(
+        (i: any) => Boolean(i.cert_template_id || i.cert_ref_no),
+      );
 
-      if (!existingCert) {
-        // Parse draft certificate data if available in remarks JSON
-        let validityPeriod = '1y';
-        let expiryDate = computeExpiryDate(new Date(), '1y');
-        let cycleDays = 365;
+      if (itemCertCandidates.length > 0) {
+        for (const item of itemCertCandidates) {
+          const existingItemCert = await this.prisma.certificate.findFirst({
+            where: { inspection_item_id: item.id },
+          });
+          if (existingItemCert) continue;
 
-        if (inspection.remarks) {
-          try {
-            const parsedRemarks = JSON.parse(inspection.remarks);
-            if (parsedRemarks.draft_cert_data) {
-              const dataObj = typeof parsedRemarks.draft_cert_data === 'string'
-                ? JSON.parse(parsedRemarks.draft_cert_data)
-                : parsedRemarks.draft_cert_data;
-              if (dataObj.validity_period) {
-                validityPeriod = dataObj.validity_period;
-                if (validityPeriod === '2y' || validityPeriod === '2 year') {
-                  cycleDays = 730;
-                } else if (validityPeriod === '3y' || validityPeriod === '3 year') {
-                  cycleDays = 1095;
-                } else if (validityPeriod === '1/2y' || validityPeriod === '1/2 year') {
-                  cycleDays = 180;
-                } else if (validityPeriod === 'One-Time' || validityPeriod === '1 time') {
-                  cycleDays = 9999;
-                } else {
-                  cycleDays = 365;
-                }
-              }
-              if (dataObj.expiry_date) {
-                const testDate = new Date(dataObj.expiry_date);
-                if (!isNaN(testDate.getTime())) {
-                  expiryDate = testDate;
-                }
-              }
+          const baseRefNo =
+            (item.cert_ref_no || '').trim() ||
+            `GSS/${item.id.substring(0, 4).toUpperCase()}/${new Date().getFullYear()}`;
+          const certRefNo = await this.resolveUniqueCertificateNo(baseRefNo);
+
+          let fieldValues: Record<string, any> = {};
+          if (item.cert_template_fields) {
+            try {
+              fieldValues =
+                typeof item.cert_template_fields === 'string'
+                  ? JSON.parse(item.cert_template_fields)
+                  : item.cert_template_fields;
+            } catch {
+              fieldValues = {};
             }
-          } catch (e) {
-            console.error('Error parsing draft cert details in update:', e);
           }
-        }
 
-        // Generate a certificate number (e.g., GSS-YEAR-RANDOM)
-        const certNo = `GSS-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-        const assetSnapshot = await this.certificatesService.getActiveCertificateConfigSnapshot();
+          const issueDate = item.cert_test_date ? new Date(item.cert_test_date) : new Date();
+          const validityPeriod = this.inferValidityPeriod(item.cert_test_date, item.cert_expiry_date);
 
-        const createdCert = await this.prisma.certificate.create({
-          data: {
+          await this.certificatesService.create({
             inspection_id: id,
-            certificate_no: certNo,
-            issue_date: new Date(),
-            expiry_date: expiryDate,
+            inspection_item_id: item.id,
+            certificate_no: certRefNo,
+            issue_date: issueDate.toISOString(),
             validity_period: validityPeriod,
-            status: 'ACTIVE',
-            competent_person_name: assetSnapshot.competent_person_name,
-            competent_person_designation: assetSnapshot.competent_person_designation,
-            signature_url: assetSnapshot.signature_url,
-            stamp_url: assetSnapshot.stamp_url,
-            config_version: assetSnapshot.config_version,
-          },
+            metadata: {
+              template_id: item.cert_template_id || null,
+              field_values: fieldValues,
+            },
+          });
+        }
+      } else {
+        // Legacy/standard inspection without item-level templates or reference numbers
+        const existingCert = await this.prisma.certificate.findFirst({
+          where: { inspection_id: id },
         });
 
-        // Automatically sync to Compliance Hub Registry for client tracking & 30-day alerts!
-        const serviceName =
-          inspection.work_order?.service_product?.name || 'Safety Compliance';
-        await this.prisma.compliance.create({
-          data: {
-            client_id: inspection.client_id,
-            compliance_type: serviceName,
-            reference_number: certNo,
-            issue_date: new Date(),
-            expiry_date: expiryDate,
-            renewal_cycle_days: cycleDays,
-            status: 'ACTIVE',
-          },
-        });
+        if (!existingCert) {
+          // Parse draft certificate data if available in remarks JSON
+          let validityPeriod = '1y';
+          let expiryDate = computeExpiryDate(new Date(), '1y');
+          let cycleDays = 365;
 
-        // Automatically sync to Digital Vault (Documents table) ONLY if no item certificates exist
-        const hasItemCerts = inspection.items && inspection.items.some((i: any) => i.cert_ref_no);
-        if (!hasItemCerts) {
+          if (inspection.remarks) {
+            try {
+              const parsedRemarks = JSON.parse(inspection.remarks);
+              if (parsedRemarks.draft_cert_data) {
+                const dataObj = typeof parsedRemarks.draft_cert_data === 'string'
+                  ? JSON.parse(parsedRemarks.draft_cert_data)
+                  : parsedRemarks.draft_cert_data;
+                if (dataObj.validity_period) {
+                  validityPeriod = dataObj.validity_period;
+                  if (validityPeriod === '2y' || validityPeriod === '2 year') {
+                    cycleDays = 730;
+                  } else if (validityPeriod === '3y' || validityPeriod === '3 year') {
+                    cycleDays = 1095;
+                  } else if (validityPeriod === '1/2y' || validityPeriod === '1/2 year') {
+                    cycleDays = 180;
+                  } else if (validityPeriod === 'One-Time' || validityPeriod === '1 time') {
+                    cycleDays = 9999;
+                  } else {
+                    cycleDays = 365;
+                  }
+                }
+                if (dataObj.expiry_date) {
+                  const testDate = new Date(dataObj.expiry_date);
+                  if (!isNaN(testDate.getTime())) {
+                    expiryDate = testDate;
+                  }
+                }
+              }
+            } catch (e) {
+              console.error('Error parsing draft cert details in update:', e);
+            }
+          }
+
+          // Generate a certificate number (e.g., GSS-YEAR-RANDOM)
+          const certNo = `GSS-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+          const assetSnapshot = await this.certificatesService.getActiveCertificateConfigSnapshot();
+
+          await this.prisma.certificate.create({
+            data: {
+              inspection_id: id,
+              certificate_no: certNo,
+              issue_date: new Date(),
+              expiry_date: expiryDate,
+              validity_period: validityPeriod,
+              status: 'ACTIVE',
+              competent_person_name: assetSnapshot.competent_person_name,
+              competent_person_designation: assetSnapshot.competent_person_designation,
+              signature_url: assetSnapshot.signature_url,
+              stamp_url: assetSnapshot.stamp_url,
+              config_version: assetSnapshot.config_version,
+            },
+          });
+
+          // Automatically sync to Compliance Hub Registry for client tracking & 30-day alerts!
+          const serviceName =
+            inspection.work_order?.service_product?.name || 'Safety Compliance';
+          await this.prisma.compliance.create({
+            data: {
+              client_id: inspection.client_id,
+              compliance_type: serviceName,
+              reference_number: certNo,
+              issue_date: new Date(),
+              expiry_date: expiryDate,
+              renewal_cycle_days: cycleDays,
+              status: 'ACTIVE',
+            },
+          });
+
           await this.prisma.document.create({
             data: {
               name: `${inspection.client.name} - ${serviceName} Certificate`,
@@ -503,14 +563,17 @@ export class InspectionsService {
               project_id: inspection.project_id,
               expiry_date: expiryDate,
               test_date: new Date(),
-              notes: `Auto-generated Certificate No. ${certNo} for completed inspection.`,
+              notes: `Certificate No. ${certNo} | Status: ACTIVE`,
               uploaded_by: inspection.engineer_id || null,
             },
           });
         }
       }
 
-      const pdfBuffer = await this.generateCertificate(id);
+      const pdfBuffer =
+        itemCertCandidates.length > 0
+          ? await this.generateAllCertificatesPdf(id).catch(() => this.generateCertificate(id))
+          : await this.generateCertificate(id);
 
       // Notify Admin
       await this.notificationsService.notifyAdmins(
@@ -982,48 +1045,85 @@ export class InspectionsService {
     return this.prisma.inspection.delete({ where: { id } });
   }
 
+  private inferValidityPeriod(testDate?: Date | string | null, expiryDate?: Date | string | null): string {
+    if (!testDate || !expiryDate) return '1y';
+    const t = new Date(testDate);
+    const e = new Date(expiryDate);
+    if (isNaN(t.getTime()) || isNaN(e.getTime())) return '1y';
+    const diffDays = Math.ceil(Math.abs(e.getTime() - t.getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays >= 1000) return '3y';
+    if (diffDays >= 700) return '2y';
+    if (diffDays >= 340) return '1y';
+    if (diffDays >= 160) return '1/2y';
+    return '1y';
+  }
+
+  private async resolveUniqueCertificateNo(baseRefNo: string): Promise<string> {
+    let candidate = baseRefNo;
+    let suffix = 1;
+    while (
+      await this.prisma.certificate.findUnique({
+        where: { certificate_no: candidate },
+        select: { id: true },
+      })
+    ) {
+      candidate = `${baseRefNo}-${suffix}`;
+      suffix++;
+    }
+    return candidate;
+  }
+
   async generateCertificatePdfForItem(itemId: string): Promise<Buffer> {
     const item = await this.prisma.inspectionItem.findUnique({
       where: { id: itemId },
-      include: { inspection: true }
+      include: { inspection: true },
     });
 
     if (!item) {
       throw new NotFoundException(`Inspection item ${itemId} not found`);
     }
 
-    let cert = await this.prisma.certificate.findFirst({
+    const existingCert = await this.prisma.certificate.findFirst({
       where: { inspection_item_id: itemId },
     });
 
-    if (!cert) {
-      const refNo = item.cert_ref_no || `GSS-CERT-${item.id.substring(0, 6).toUpperCase()}`;
-      const issueDate = item.cert_test_date || new Date();
-      const expiryDate = item.cert_expiry_date || computeExpiryDate(issueDate, '1y');
-      const assetSnapshot = await this.certificatesService.getActiveCertificateConfigSnapshot();
-
-      cert = await this.prisma.certificate.create({
-        data: {
-          inspection_id: item.inspection_id,
-          inspection_item_id: item.id,
-          certificate_no: refNo,
-          issue_date: issueDate,
-          expiry_date: expiryDate,
-          validity_period: '1 Year',
-          competent_person_name: assetSnapshot.competent_person_name,
-          competent_person_designation: assetSnapshot.competent_person_designation,
-          signature_url: assetSnapshot.signature_url,
-          stamp_url: assetSnapshot.stamp_url,
-          config_version: assetSnapshot.config_version,
-          metadata: JSON.stringify({
-            template_id: item.cert_template_id || null,
-            field_values: item.cert_template_fields ? JSON.parse(item.cert_template_fields) : {}
-          })
-        }
-      });
+    if (existingCert) {
+      return this.certificatesService.getOrGeneratePdf(existingCert.id);
     }
 
-    return this.certificatesService.getOrGeneratePdf(cert.id);
+    if (item.inspection?.status && item.inspection.status !== 'COMPLETED') {
+      throw new BadRequestException(
+        'Certificates can only be generated after the inspection is approved and marked COMPLETED.',
+      );
+    }
+
+    const baseRefNo =
+      (item.cert_ref_no || '').trim() || `GSS-CERT-${item.id.substring(0, 6).toUpperCase()}`;
+    const refNo = await this.resolveUniqueCertificateNo(baseRefNo);
+    const issueDate = item.cert_test_date || new Date();
+    const validityPeriod = this.inferValidityPeriod(item.cert_test_date, item.cert_expiry_date);
+    let fieldValues: Record<string, any> = {};
+    if (item.cert_template_fields) {
+      try {
+        fieldValues = JSON.parse(item.cert_template_fields);
+      } catch {
+        fieldValues = {};
+      }
+    }
+
+    const createdCert = await this.certificatesService.create({
+      inspection_id: item.inspection_id,
+      inspection_item_id: item.id,
+      certificate_no: refNo,
+      issue_date: new Date(issueDate).toISOString(),
+      validity_period: validityPeriod,
+      metadata: {
+        template_id: item.cert_template_id || null,
+        field_values: fieldValues,
+      },
+    });
+
+    return this.certificatesService.getOrGeneratePdf(createdCert.id);
   }
 
   async generateCertificate(id: string): Promise<Buffer> {
@@ -1636,86 +1736,73 @@ export class InspectionsService {
       return Buffer.alloc(0);
     }
 
-    // Auto-create/upsert certificates for any items that have template and ref number
-    for (const item of inspection.items) {
-      if (item.cert_template_id && item.cert_ref_no) {
-        const existingCert = await this.prisma.certificate.findFirst({
-          where: { inspection_item_id: item.id },
-        });
+    // Auto-create missing item certificates ONLY after inspection is COMPLETED
+    if (inspection.status === 'COMPLETED') {
+      for (const item of inspection.items) {
+        if (item.cert_template_id || item.cert_ref_no) {
+          const existingCert = await this.prisma.certificate.findFirst({
+            where: { inspection_item_id: item.id },
+          });
 
-        if (!existingCert) {
-          try {
-            const assetSnapshot = await this.certificatesService.getActiveCertificateConfigSnapshot();
-            const newCert = await this.prisma.certificate.create({
-              data: {
+          if (!existingCert) {
+            try {
+              const baseRefNo =
+                (item.cert_ref_no || '').trim() ||
+                `GSS/${item.id.substring(0, 4).toUpperCase()}/${new Date().getFullYear()}`;
+              const certRefNo = await this.resolveUniqueCertificateNo(baseRefNo);
+              let fieldValues: Record<string, any> = {};
+              if (item.cert_template_fields) {
+                try {
+                  fieldValues = JSON.parse(item.cert_template_fields);
+                } catch {
+                  fieldValues = {};
+                }
+              }
+
+              await this.certificatesService.create({
                 inspection_id: id,
                 inspection_item_id: item.id,
-                certificate_no: item.cert_ref_no,
-                issue_date: item.cert_test_date || new Date(),
-                expiry_date: item.cert_expiry_date || computeExpiryDate(item.cert_test_date || new Date(), '1y'),
-                validity_period: "1 Year",
-                competent_person_name: assetSnapshot.competent_person_name,
-                competent_person_designation: assetSnapshot.competent_person_designation,
-                signature_url: assetSnapshot.signature_url,
-                stamp_url: assetSnapshot.stamp_url,
-                config_version: assetSnapshot.config_version,
-                metadata: JSON.stringify({
-                  template_id: item.cert_template_id,
-                  field_values: item.cert_template_fields ? JSON.parse(item.cert_template_fields) : {}
-                })
-              }
-            });
-
-            // Also auto-sync to Digital Vault (Documents table)
-            const certExpDate = item.cert_expiry_date || computeExpiryDate(item.cert_test_date || new Date(), '1y');
-            const certTestDate = item.cert_test_date || new Date();
-            await this.prisma.document.create({
-              data: {
-                name: `${inspection.client?.name || inspection.client_id} - Certificate ${item.cert_ref_no}`,
-                file_url: `/certificates/${newCert.id}/pdf`,
-                file_type: 'PDF',
-                file_size: 102400,
-                category: 'CERTIFICATE',
-                client_id: inspection.client_id,
-                project_id: inspection.project_id,
-                expiry_date: certExpDate,
-                test_date: certTestDate,
-                notes: `Auto-generated Section Certificate No. ${item.cert_ref_no}`,
-                uploaded_by: inspection.engineer_id || null,
-              }
-            });
-
-            let certProjId = inspection.project_id;
-            if (!certProjId && inspection.client_id) {
-              const activeProj = await this.prisma.project.findFirst({
-                where: { client_id: inspection.client_id, status: { not: 'COMPLETED' } },
-                orderBy: { created_at: 'desc' },
+                certificate_no: certRefNo,
+                issue_date: new Date(item.cert_test_date || new Date()).toISOString(),
+                validity_period: this.inferValidityPeriod(item.cert_test_date, item.cert_expiry_date),
+                metadata: {
+                  template_id: item.cert_template_id || null,
+                  field_values: fieldValues,
+                },
               });
-              if (activeProj) {
-                certProjId = activeProj.id;
-              }
-            }
 
-            if (certProjId) {
-              try {
-                await this.prisma.project.update({
-                  where: { id: certProjId },
-                  data: { stage: 'CERTIFICATE_GENERATED' }
+              let certProjId = inspection.project_id;
+              if (!certProjId && inspection.client_id) {
+                const activeProj = await this.prisma.project.findFirst({
+                  where: { client_id: inspection.client_id, status: { not: 'COMPLETED' } },
+                  orderBy: { created_at: 'desc' },
                 });
-                await this.prisma.projectActivity.create({
-                  data: {
-                    project_id: certProjId,
-                    action: 'Safety Certificate Generated',
-                    performed_by: 'System Automation',
-                    remarks: `Certificate ${item.cert_ref_no} generated and deposited in Digital Vault.`
-                  }
-                });
-              } catch (err) {
-                console.warn('[InspectionsService] Failed to update project stage on cert gen:', err?.message);
+                if (activeProj) {
+                  certProjId = activeProj.id;
+                }
               }
+
+              if (certProjId) {
+                try {
+                  await this.prisma.project.update({
+                    where: { id: certProjId },
+                    data: { stage: 'CERTIFICATE_GENERATED' },
+                  });
+                  await this.prisma.projectActivity.create({
+                    data: {
+                      project_id: certProjId,
+                      action: 'Safety Certificate Generated',
+                      performed_by: 'System Automation',
+                      remarks: `Certificate ${certRefNo} generated and deposited in Digital Vault.`,
+                    },
+                  });
+                } catch (err) {
+                  console.warn('[InspectionsService] Failed to update project stage on cert gen:', err?.message);
+                }
+              }
+            } catch (e) {
+              console.error('Failed to auto-create certificate for item:', item.id, e);
             }
-          } catch (e) {
-            console.error('Failed to auto-create certificate for item:', item.id, e);
           }
         }
       }

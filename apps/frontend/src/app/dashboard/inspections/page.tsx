@@ -551,6 +551,10 @@ export default function InspectionsPage() {
 
   const handleGenerateAllCertificates = async () => {
     if (!token || !selectedInspection || !selectedInspection.items) return;
+    if (selectedInspection.status !== 'COMPLETED') {
+      toast.error("Please approve the inspection first before generating certificates.");
+      return;
+    }
 
     const existingCertList = selectedInspection.certificates || [];
     
@@ -2750,7 +2754,7 @@ export default function InspectionsPage() {
 
                                 <Button
                                   type="button"
-                                  disabled={isItemCertGenerated}
+                                  disabled={isItemCertGenerated || selectedInspection.status !== 'COMPLETED'}
                                   onClick={async () => {
                                     const templateId = selectedTemplateIds[item.id];
                                     if (!templateId) {
@@ -2814,12 +2818,16 @@ export default function InspectionsPage() {
                                   }}
                                   className={cn(
                                     "font-bold h-9 text-xs rounded-xl flex items-center justify-center gap-2 px-4 shadow-sm transition-all",
-                                    isItemCertGenerated
+                                    isItemCertGenerated || selectedInspection.status !== 'COMPLETED'
                                       ? "bg-muted text-muted-foreground border border-border cursor-not-allowed"
                                       : "bg-blue-600 hover:bg-blue-500 text-white"
                                   )}
                                 >
-                                  {isItemCertGenerated ? "Certificate Generated" : "Generate Certificate"}
+                                  {isItemCertGenerated
+                                    ? "Certificate Generated"
+                                    : selectedInspection.status !== 'COMPLETED'
+                                      ? "Approve Inspection First"
+                                      : "Generate Certificate"}
                                 </Button>
                               </div>
                             </div>
@@ -2899,7 +2907,7 @@ export default function InspectionsPage() {
                           + Issue new certificate
                         </Button>
 
-                        {(selectedInspection?.items || []).length > 0 && (
+                        {selectedInspection.status === 'COMPLETED' && (selectedInspection?.items || []).length > 0 && (
                           <Button
                             type="button"
                             onClick={handleGenerateAllCertificates}
@@ -2917,7 +2925,7 @@ export default function InspectionsPage() {
 
 
                     {/* Direct Office Review Actions for Administrators */}
-                    {isOfficeUser && selectedInspection.status === 'IN_PROGRESS' && (
+                    {isOfficeUser && (selectedInspection.status === 'IN_PROGRESS' || selectedInspection.status === 'PENDING_REVIEW') && (
                       <div className="p-6 bg-amber-500/5 border border-amber-500/10 rounded-2xl space-y-4 shadow-sm mt-6">
                         <h4 className="font-black text-amber-600 uppercase text-xs tracking-wider">Office Review Actions</h4>
                         <div className="space-y-2">
