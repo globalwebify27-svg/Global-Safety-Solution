@@ -124,6 +124,21 @@ const PERMISSION_SECTIONS = [
       { id: "MANAGE_PAYMENTS", label: "Record Payments", desc: "Log offline / NEFT payments and receipts" },
     ]
   },
+  {
+    title: "Dashboard, HR & Administration",
+    description: "Control access to overview analytics, staff directory, payroll, and system configuration",
+    icon: Users,
+    color: "from-slate-500/20 to-zinc-500/20 text-slate-700 dark:text-slate-300 border-slate-500/30",
+    permissions: [
+      { id: "VIEW_DASHBOARD", label: "View Overview Dashboard", desc: "Access the main KPI overview and summary cards" },
+      { id: "VIEW_STAFF", label: "View Staff Directory", desc: "Browse employee profiles and organizational roles" },
+      { id: "MANAGE_STAFF", label: "Manage Staff & Profiles", desc: "Add, edit, onboard, or manage employee records" },
+      { id: "VIEW_PAYROLL", label: "View Payroll Hub", desc: "Access employee salary structures and payroll runs" },
+      { id: "MANAGE_PAYROLL", label: "Manage Payroll", desc: "Process monthly payroll and generate payslips" },
+      { id: "MANAGE_ROLES", label: "Manage Roles & Permissions", desc: "Configure RBAC roles and role permission matrices" },
+      { id: "MANAGE_SYSTEM_SETTINGS", label: "Manage System Settings", desc: "Access inventory, asset registry, and system settings" },
+    ]
+  },
 ];
 
 export default function EmployeesPage() {
@@ -137,7 +152,10 @@ export default function EmployeesPage() {
   const [openPromoteDialog, setOpenPromoteDialog] = useState(false);
   const [openPermissionsDialog, setOpenPermissionsDialog] = useState(false);
   const [selectedPermEmployee, setSelectedPermEmployee] = useState<Employee | null>(null);
-  const [customPerms, setCustomPerms] = useState<string[]>([]);
+  const [rolePerms, setRolePerms] = useState<string[]>([]);
+  const [allowPerms, setAllowPerms] = useState<string[]>([]);
+  const [denyPerms, setDenyPerms] = useState<string[]>([]);
+  const [employeeRoleNames, setEmployeeRoleNames] = useState<string[]>([]);
   const [loadingPerms, setLoadingPerms] = useState(false);
   const [savingPerms, setSavingPerms] = useState(false);
   const [promoteForm, setPromoteForm] = useState({
@@ -584,40 +602,86 @@ export default function EmployeesPage() {
     }
   };
 
-  const openIndividualPermissions = async (emp: any) => {
+  const openIndividualPermissions = async (emp: Employee) => {
     setSelectedPermEmployee(emp);
     setLoadingPerms(true);
     setOpenPermissionsDialog(true);
+    const fallbackRoles = emp?.role?.name ? [emp.role.name] : [];
+    setEmployeeRoleNames(fallbackRoles);
     try {
       const res = await fetch(`${API_BASE_URL}/users/${emp.id}/custom-permissions`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
         const data = await res.json();
-        setCustomPerms(Array.isArray(data.permissions) ? data.permissions : []);
+        setRolePerms(Array.isArray(data.rolePermissions) ? data.rolePermissions : []);
+        setAllowPerms(Array.isArray(data.allowPermissions) ? data.allowPermissions : (Array.isArray(data.permissions) ? data.permissions : []));
+        setDenyPerms(Array.isArray(data.denyPermissions) ? data.denyPermissions : []);
+        if (Array.isArray(data.roleNames) && data.roleNames.length > 0) {
+          setEmployeeRoleNames(data.roleNames);
+        }
       } else {
-        setCustomPerms([]);
+        setRolePerms([]);
+        setAllowPerms([]);
+        setDenyPerms([]);
       }
-    } catch (e) {
-      setCustomPerms([]);
+    } catch {
+      setRolePerms([]);
+      setAllowPerms([]);
+      setDenyPerms([]);
     } finally {
       setLoadingPerms(false);
     }
   };
 
+  const isPermEffectivelyAllowed = (permId: string) =>
+    !denyPerms.includes(permId) && (rolePerms.includes(permId) || allowPerms.includes(permId));
+
   const handleTogglePerm = (permId: string) => {
-    setCustomPerms(prev => 
-      prev.includes(permId) ? prev.filter(p => p !== permId) : [...prev, permId]
-    );
+    const isInherited = rolePerms.includes(permId);
+    const isDenied = denyPerms.includes(permId);
+    const isExplicitAllow = allowPerms.includes(permId);
+
+    if (isInherited) {
+      if (isDenied) {
+        // Removing deny override restores inherited role permission
+        setDenyPerms(prev => prev.filter(p => p !== permId));
+        setAllowPerms(prev => prev.filter(p => p !== permId));
+      } else {
+        // Explicitly deny an inherited role permission
+        setDenyPerms(prev => Array.from(new Set([...prev, permId])));
+        setAllowPerms(prev => prev.filter(p => p !== permId));
+      }
+    } else {
+      if (isExplicitAllow && !isDenied) {
+        // Removing individual allow restores default non-allowed state
+        setAllowPerms(prev => prev.filter(p => p !== permId));
+      } else {
+        // Grant individual allow override
+        setDenyPerms(prev => prev.filter(p => p !== permId));
+        setAllowPerms(prev => Array.from(new Set([...prev, permId])));
+      }
+    }
   };
 
   const handleToggleSection = (sectionPermIds: string[]) => {
-    const allSelected = sectionPermIds.every(id => customPerms.includes(id));
-    if (allSelected) {
-      setCustomPerms(prev => prev.filter(id => !sectionPermIds.includes(id)));
+    const allEffective = sectionPermIds.every(id => isPermEffectivelyAllowed(id));
+    if (allEffective) {
+      // Revoke section: drop individual allows; deny any role-inherited items in section
+      setAllowPerms(prev => prev.filter(id => !sectionPermIds.includes(id)));
+      const inheritedInSection = sectionPermIds.filter(id => rolePerms.includes(id));
+      setDenyPerms(prev => Array.from(new Set([...prev, ...inheritedInSection])));
     } else {
-      setCustomPerms(prev => Array.from(new Set([...prev, ...sectionPermIds])));
+      // Grant section: remove any denies; add allows only for non-inherited items
+      setDenyPerms(prev => prev.filter(id => !sectionPermIds.includes(id)));
+      const extraToAllow = sectionPermIds.filter(id => !rolePerms.includes(id));
+      setAllowPerms(prev => Array.from(new Set([...prev, ...extraToAllow])));
     }
+  };
+
+  const handleResetToRoleDefaults = () => {
+    setAllowPerms([]);
+    setDenyPerms([]);
   };
 
   const handleSaveIndividualPermissions = async (e: React.FormEvent) => {
@@ -631,16 +695,31 @@ export default function EmployeesPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ permissions: customPerms })
+        body: JSON.stringify({ allowPermissions: allowPerms, denyPermissions: denyPerms })
       });
       if (res.ok) {
+        const updated = await res.json().catch(() => null);
+        if (updated) {
+          if (Array.isArray(updated.rolePermissions)) setRolePerms(updated.rolePermissions);
+          if (Array.isArray(updated.allowPermissions)) setAllowPerms(updated.allowPermissions);
+          if (Array.isArray(updated.denyPermissions)) setDenyPerms(updated.denyPermissions);
+          const authState = useAuthStore.getState();
+          if (authState.user && authState.token && authState.user.id === selectedPermEmployee.id) {
+            authState.setAuth(authState.token, {
+              ...authState.user,
+              role_permissions: updated.rolePermissions || authState.user.role_permissions,
+              custom_permissions: updated.allowPermissions || [],
+              denied_permissions: updated.denyPermissions || [],
+            });
+          }
+        }
         toast.success(`Access permissions updated successfully for ${selectedPermEmployee.name}`);
         setOpenPermissionsDialog(false);
       } else {
         const err = await res.json().catch(() => ({}));
         toast.error(err.message || "Failed to update custom permissions");
       }
-    } catch (e) {
+    } catch {
       toast.error("Error saving permissions");
     } finally {
       setSavingPerms(false);
@@ -1744,7 +1823,10 @@ export default function EmployeesPage() {
                   Individual Section Permissions Override
                 </DialogTitle>
                 <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                  Grant special section and action access to <span className="font-bold text-foreground">{selectedPermEmployee?.name}</span> ({selectedPermEmployee?.designation || 'Staff'}) without changing the permissions of all other {selectedPermEmployee?.designation || 'workers'}.
+                  Showing effective permissions for <span className="font-bold text-foreground">{selectedPermEmployee?.name}</span> ({selectedPermEmployee?.designation || 'Staff'})
+                  {employeeRoleNames.length > 0 && (
+                    <> • Role: <span className="font-bold text-foreground">{employeeRoleNames.join(", ").replace(/_/g, " ")}</span></>
+                  )}. Inherited role permissions are pre-checked; click any item to grant or deny an individual override.
                 </DialogDescription>
               </div>
             </div>
@@ -1760,7 +1842,7 @@ export default function EmployeesPage() {
               PERMISSION_SECTIONS.map((sec, idx) => {
                 const SecIcon = sec.icon;
                 const secPermIds = sec.permissions.map(p => p.id);
-                const allSelected = secPermIds.every(id => customPerms.includes(id));
+                const allEffective = secPermIds.every(id => isPermEffectivelyAllowed(id));
 
                 return (
                   <div key={idx} className="border border-border rounded-2xl p-5 bg-background/50 hover:bg-background transition-all space-y-4">
@@ -1779,45 +1861,69 @@ export default function EmployeesPage() {
                         onClick={() => handleToggleSection(secPermIds)}
                         className={cn(
                           "text-[11px] font-bold px-3 py-1 rounded-lg border transition-all active:scale-95 shrink-0",
-                          allSelected 
+                          allEffective 
                             ? "bg-rose-500/10 text-rose-600 border-rose-500/20 hover:bg-rose-500/20"
                             : "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 hover:bg-indigo-500/20"
                         )}
                       >
-                        {allSelected ? "Revoke All in Section" : "Grant All in Section"}
+                        {allEffective ? "Revoke All in Section" : "Grant All in Section"}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
                       {sec.permissions.map((p) => {
-                        const isGranted = customPerms.includes(p.id);
+                        const isInherited = rolePerms.includes(p.id);
+                        const isDenied = denyPerms.includes(p.id);
+                        const isAllowOverride = !isDenied && allowPerms.includes(p.id) && !isInherited;
+                        const isEffective = !isDenied && (isInherited || allowPerms.includes(p.id));
+
                         return (
                           <div
                             key={p.id}
                             onClick={() => handleTogglePerm(p.id)}
                             className={cn(
                               "p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 select-none",
-                              isGranted
-                                ? "bg-indigo-500/10 border-indigo-500/30 text-foreground"
-                                : "bg-muted/10 border-border/70 hover:border-border text-muted-foreground hover:bg-muted/20"
+                              isDenied
+                                ? "bg-rose-500/10 border-rose-500/30 text-foreground"
+                                : isAllowOverride
+                                  ? "bg-indigo-500/10 border-indigo-500/30 text-foreground"
+                                  : isInherited
+                                    ? "bg-emerald-500/10 border-emerald-500/30 text-foreground"
+                                    : "bg-muted/10 border-border/70 hover:border-border text-muted-foreground hover:bg-muted/20"
                             )}
                           >
                             <div className={cn(
                               "w-5 h-5 rounded-md border flex items-center justify-center mt-0.5 shrink-0 transition-colors",
-                              isGranted 
-                                ? "bg-indigo-600 border-indigo-600 text-white" 
-                                : "border-muted-foreground/30 bg-background"
+                              isDenied
+                                ? "bg-rose-600 border-rose-600 text-white"
+                                : isAllowOverride
+                                  ? "bg-indigo-600 border-indigo-600 text-white"
+                                  : isEffective
+                                    ? "bg-emerald-600 border-emerald-600 text-white"
+                                    : "border-muted-foreground/30 bg-background"
                             )}>
-                              {isGranted && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                              {isDenied ? (
+                                <XCircle className="w-3.5 h-3.5 stroke-[2.5]" />
+                              ) : isEffective ? (
+                                <Check className="w-3.5 h-3.5 stroke-[3]" />
+                              ) : null}
                             </div>
-                            <div className="space-y-0.5">
-                              <div className="text-xs font-bold leading-tight flex items-center gap-1.5">
+                            <div className="space-y-0.5 flex-1">
+                              <div className="text-xs font-bold leading-tight flex items-center flex-wrap gap-1.5">
                                 {p.label}
-                                {isGranted && (
-                                  <span className="text-[9px] font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.2 rounded">
-                                    Granted
+                                {isDenied ? (
+                                  <span className="text-[9px] font-black uppercase tracking-wider bg-rose-500/20 text-rose-600 dark:text-rose-400 px-1.5 py-0.5 rounded">
+                                    Denied Override
                                   </span>
-                                )}
+                                ) : isAllowOverride ? (
+                                  <span className="text-[9px] font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.5 rounded">
+                                    Individual Allow
+                                  </span>
+                                ) : isInherited ? (
+                                  <span className="text-[9px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.5 rounded">
+                                    Inherited from Role
+                                  </span>
+                                ) : null}
                               </div>
                               <div className="text-[11px] text-muted-foreground leading-snug">
                                 {p.desc}
@@ -1833,11 +1939,30 @@ export default function EmployeesPage() {
             )}
           </div>
 
-          <div className="p-5 border-t border-border bg-muted/20 flex items-center justify-between">
+          <div className="p-5 border-t border-border bg-muted/20 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-muted-foreground">
-              <span className="font-bold text-foreground">{customPerms.length}</span> individual permission override(s) active
+              <span className="font-bold text-foreground">
+                {new Set([...rolePerms, ...allowPerms].filter(p => !denyPerms.includes(p))).size}
+              </span>{" "}
+              effective permission(s) •{" "}
+              <span className="font-bold text-foreground">{allowPerms.length + denyPerms.length}</span>{" "}
+              individual override(s) active
+              {(allowPerms.length > 0 || denyPerms.length > 0) && (
+                <> ({allowPerms.length} allow, {denyPerms.length} deny)</>
+              )}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              {(allowPerms.length > 0 || denyPerms.length > 0) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={savingPerms || loadingPerms}
+                  onClick={handleResetToRoleDefaults}
+                  className="rounded-xl font-bold text-xs"
+                >
+                  Reset to Role Defaults
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"

@@ -33,21 +33,38 @@ export class UsersController {
   @Get(':id/custom-permissions')
   @Permissions('MANAGE_STAFF', 'MANAGE_ROLES', 'UPDATE_USER')
   async getUserCustomPermissions(@Param('id') id: string) {
-    const permissions = await this.usersService.getCustomPermissions(id);
-    return { permissions };
+    const state = await this.usersService.getAllUserPermissions(id);
+    return {
+      permissions: state.customPermissions,
+      allowPermissions: state.customPermissions,
+      denyPermissions: state.deniedPermissions,
+      rolePermissions: state.rolePermissions,
+      effectivePermissions: state.allPermissions,
+      roleNames: state.roleNames,
+    };
   }
 
   @Post(':id/custom-permissions')
   @Permissions('MANAGE_STAFF', 'MANAGE_ROLES', 'UPDATE_USER')
   async updateUserCustomPermissions(
     @Param('id') id: string,
-    @Body() body: { permissions: string[] },
+    @Body() body: { permissions?: string[]; allowPermissions?: string[]; denyPermissions?: string[] },
   ) {
-    const permissions = await this.usersService.setCustomPermissions(
-      id,
-      body?.permissions || [],
-    );
-    return { success: true, permissions };
+    const allow = Array.isArray(body?.allowPermissions)
+      ? body.allowPermissions
+      : (Array.isArray(body?.permissions) ? body.permissions : []);
+    const deny = Array.isArray(body?.denyPermissions) ? body.denyPermissions : [];
+
+    const result = await this.usersService.setPermissionOverrides(id, allow, deny);
+    return {
+      success: true,
+      permissions: result.allowPermissions,
+      allowPermissions: result.allowPermissions,
+      denyPermissions: result.denyPermissions,
+      rolePermissions: result.rolePermissions,
+      effectivePermissions: result.effectivePermissions,
+      roleNames: result.roleNames,
+    };
   }
 
   @Patch(':id')

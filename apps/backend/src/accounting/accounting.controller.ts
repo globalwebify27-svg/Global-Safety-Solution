@@ -2,18 +2,22 @@ import { Controller, Get, Post, Put, Patch, Delete, Body, Query, Param, Req, Use
 import { FileInterceptor } from "@nestjs/platform-express";
 import { AccountingService } from "./accounting.service";
 import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
+import { PermissionsGuard } from "../auth/guards/permissions.guard";
+import { Permissions } from "../auth/decorators/permissions.decorator";
 
 @Controller("accounting")
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 export class AccountingController {
   constructor(private readonly accountingService: AccountingService) {}
 
   @Get("accounts")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getAccounts() {
     return this.accountingService.getAccounts();
   }
 
   @Post("accounts")
+  @Permissions("MANAGE_INVOICES")
   async createAccount(@Body() body: { name: string; code: string; type: string; parent_id?: string; opening_balance?: number }, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -22,11 +26,13 @@ export class AccountingController {
   }
 
   @Get("accounts/:id/ledger")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getAccountLedger(@Param("id") id: string, @Query("startDate") startDate?: string, @Query("endDate") endDate?: string) {
     return this.accountingService.getAccountLedger(id, startDate, endDate);
   }
 
   @Put("accounts/:id/opening-balance")
+  @Permissions("MANAGE_INVOICES")
   async updateOpeningBalance(@Param("id") id: string, @Body() body: { amount: number }, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -35,6 +41,7 @@ export class AccountingController {
   }
 
   @Delete("accounts/:id")
+  @Permissions("MANAGE_INVOICES")
   async deleteAccount(@Param("id") id: string, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -43,11 +50,13 @@ export class AccountingController {
   }
 
   @Get("vouchers")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getVouchers() {
     return this.accountingService.getVouchers();
   }
 
   @Post("vouchers")
+  @Permissions("MANAGE_INVOICES")
   async postVoucher(@Body() body: any, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -56,6 +65,7 @@ export class AccountingController {
   }
 
   @Patch("vouchers/:id/correct")
+  @Permissions("MANAGE_INVOICES")
   async correctLedgerEntry(
     @Param("id") id: string,
     @Body() body: {
@@ -80,11 +90,13 @@ export class AccountingController {
   }
 
   @Get("vouchers/:id/audit-trail")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getLedgerAuditLogs(@Param("id") id: string) {
     return this.accountingService.getLedgerAuditLogs(id);
   }
 
   @Delete("vouchers/:id")
+  @Permissions("MANAGE_INVOICES")
   async deleteVoucher(@Param("id") id: string, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -93,6 +105,7 @@ export class AccountingController {
   }
 
   @Post("transactions")
+  @Permissions("MANAGE_INVOICES")
   async postTransaction(@Body() body: any, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 
@@ -101,21 +114,25 @@ export class AccountingController {
   }
 
   @Get("reports")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getReports(@Query("period") period: "monthly" | "halfyearly" | "yearly", @Query("year") year: string, @Query("month") month?: string) {
     return this.accountingService.getFinancialReports({ period, year: Number(year), month: month ? Number(month) : undefined });
   }
 
   @Get("reports/cashflow")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getCashFlow(@Query("period") period: "monthly" | "halfyearly" | "yearly", @Query("year") year: string, @Query("month") month?: string) {
     return this.accountingService.getCashFlowStatement({ period, year: Number(year), month: month ? Number(month) : undefined });
   }
 
   @Get("audit")
+  @Permissions("VIEW_INVOICES", "MANAGE_INVOICES")
   async getAuditLog() {
     return this.accountingService.getAuditLog();
   }
 
   @Post("tally/preview")
+  @Permissions("MANAGE_INVOICES")
   @UseInterceptors(FileInterceptor("file"))
   async previewTallyXml(@UploadedFile() file: any, @Body() body: { xml?: string }) {
     let xmlContent = "";
@@ -130,6 +147,7 @@ export class AccountingController {
   }
 
   @Post("tally/commit")
+  @Permissions("MANAGE_INVOICES")
   async commitTallyXml(@Body() body: { vouchers: any[]; createMissingAccounts?: boolean }, @Req() req: any) {
     const user = req.user?.name 
       ? `${req.user.name}${req.user.employee_id ? " (" + req.user.employee_id + ")" : ""}` 

@@ -26,8 +26,14 @@ export class UsersService {
       },
     });
     if (user) {
-      const custom_permissions = await this.getCustomPermissions(user.id);
-      return { ...user, custom_permissions };
+      const effective = await this.computeUserPermissionState(user);
+      return {
+        ...user,
+        role_permissions: effective.rolePermissions,
+        custom_permissions: effective.customPermissions,
+        denied_permissions: effective.deniedPermissions,
+        effective_permissions: effective.allPermissions,
+      };
     }
     return null;
   }
@@ -54,8 +60,14 @@ export class UsersService {
       },
     });
     if (user) {
-      const custom_permissions = await this.getCustomPermissions(user.id);
-      return { ...user, custom_permissions };
+      const effective = await this.computeUserPermissionState(user);
+      return {
+        ...user,
+        role_permissions: effective.rolePermissions,
+        custom_permissions: effective.customPermissions,
+        denied_permissions: effective.deniedPermissions,
+        effective_permissions: effective.allPermissions,
+      };
     }
     return null;
   }
@@ -357,41 +369,196 @@ export class UsersService {
     });
   }
 
-  async getCustomPermissions(userId: string): Promise<string[]> {
-    if (!userId) return [];
+  private extractRolePermissions(user: any): { rolePermissions: string[]; roleNames: string[] } {
+    const rolePerms = new Set<string>();
+    const roleNames: string[] = [];
+    if (user?.roles) {
+      user.roles.forEach((ur: any) => {
+        if (ur.role?.name) {
+          roleNames.push(ur.role.name);
+        }
+        if (ur.role?.permissions) {
+          ur.role.permissions.forEach((rp: any) => {
+            if (rp.permission?.name) rolePerms.add(rp.permission.name);
+          });
+        }
+      });
+    }
+    return { rolePermissions: Array.from(rolePerms), roleNames };
+  }
+
+  async getPermissionOverrides(userId: string): Promise<{ allow: string[]; deny: string[] }> {
+    if (!userId) return { allow: [], deny: [] };
     try {
       const setting = await this.prisma.systemSetting.findUnique({
         where: { key: `user_perms_${userId}` },
       });
-      if (!setting || !setting.value) return [];
+      if (!setting || !setting.value) return { allow: [], deny: [] };
       const parsed = JSON.parse(setting.value);
-      return Array.isArray(parsed) ? parsed : [];
+      if (Array.isArray(parsed)) {
+        const allow: string[] = [];
+        const deny: string[] = [];
+        for (const entry of parsed) {
+          if (typeof entry !== 'string' || !entry.trim()) continue;
+          if (entry.startsWith('-')) {
+            deny.push(entry.slice(1).trim());
+          } else {
+            allow.push(entry.trim());
+          }
+        }
+        const denySet = new Set(deny);
+        return {
+          allow: Array.from(new Set(allow)).filter((p) => !denySet.has(p)),
+          deny: Array.from(denySet),
+        };
+      }
+      if (parsed && typeof parsed === 'object') {
+        const denySet = new Set<string>(
+          Array.isArray(parsed.deny) ? parsed.deny.filter((p: any) => typeof p === 'string' && p.trim()) : [],
+        );
+        const allowSet = new Set<string>(
+          Array.isArray(parsed.allow)
+            ? parsed.allow.filter((p: any) => typeof p === 'string' && p.trim() && !denySet.has(p))
+            : [],
+        );
+        return {
+          allow: Array.from(allowSet),
+          deny: Array.from(denySet),
+        };
+      }
+      return { allow: [], deny: [] };
     } catch (err: any) {
       console.warn(`[UsersService] Failed to load custom permissions for ${userId}:`, err?.message);
-      return [];
+      return { allow: [], deny: [] };
     }
   }
 
-  async setCustomPermissions(userId: string, permissions: string[]): Promise<string[]> {
-    if (!userId) return [];
-    const sanitized = Array.isArray(permissions) ? Array.from(new Set(permissions.filter(Boolean))) : [];
+  async getCustomPermissions(userId: string): Promise<string[]> {
+    const overrides = await this.getPermissionOverrides(userId);
+    return overrides.allow;
+  }
+
+  async setPermissionOverrides(
+    userId: string,
+    allowPermissions: string[],
+    denyPermissions: string[] = [],
+  ): Promise<{
+    allowPermissions: string[];
+    denyPermissions: string[];
+    rolePermissions: string[];
+    effectivePermissions: string[];
+    roleNames: string[];
+  }> {
+    if (!userId) {
+      return {
+        allowPermissions: [],
+        denyPermissions: [],
+        rolePermissions: [],
+        effectivePermissions: [],
+        roleNames: [],
+      };
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        roles: {
+          include: {
+            role: {
+              include: {
+                permissions: { include: { permission: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const { rolePermissions, roleNames } = this.extractRolePermissions(user);
+    const roleSet = new Set(rolePermissions);
+
+    // Explicit deny applies to permissions inherited from role; explicit allow applies to permissions outside the role.
+    // Removing an override leaves it out of both lists so role inheritance applies cleanly without duplicate records.
+    const sanitizedDeny = Array.from(
+      new Set((Array.isArray(denyPermissions) ? denyPermissions : []).filter((p) => typeof p === 'string' && p.trim())),
+    ).filter((p) => roleSet.has(p));
+    const denySet = new Set(sanitizedDeny);
+
+    const sanitizedAllow = Array.from(
+      new Set((Array.isArray(allowPermissions) ? allowPermissions : []).filter((p) => typeof p === 'string' && p.trim())),
+    ).filter((p) => !roleSet.has(p) && !denySet.has(p));
+
+    const storedValue =
+      sanitizedDeny.length > 0
+        ? JSON.stringify({ allow: sanitizedAllow, deny: sanitizedDeny })
+        : JSON.stringify(sanitizedAllow);
+
     await this.prisma.systemSetting.upsert({
       where: { key: `user_perms_${userId}` },
       create: {
         key: `user_perms_${userId}`,
-        value: JSON.stringify(sanitized),
+        value: storedValue,
         category: 'USER_PERMISSIONS',
         description: `Custom permissions override for user ${userId}`,
       },
       update: {
-        value: JSON.stringify(sanitized),
+        value: storedValue,
       },
     });
-    return sanitized;
+
+    const effectiveSet = new Set<string>([...rolePermissions, ...sanitizedAllow]);
+    sanitizedDeny.forEach((p) => effectiveSet.delete(p));
+
+    return {
+      allowPermissions: sanitizedAllow,
+      denyPermissions: sanitizedDeny,
+      rolePermissions,
+      effectivePermissions: Array.from(effectiveSet),
+      roleNames,
+    };
   }
 
-  async getAllUserPermissions(userId: string): Promise<{ rolePermissions: string[]; customPermissions: string[]; allPermissions: string[] }> {
-    if (!userId) return { rolePermissions: [], customPermissions: [], allPermissions: [] };
+  async setCustomPermissions(userId: string, permissions: string[]): Promise<string[]> {
+    const result = await this.setPermissionOverrides(userId, permissions, []);
+    return result.allowPermissions;
+  }
+
+  private async computeUserPermissionState(user: any): Promise<{
+    rolePermissions: string[];
+    customPermissions: string[];
+    deniedPermissions: string[];
+    allPermissions: string[];
+    roleNames: string[];
+  }> {
+    const { rolePermissions, roleNames } = this.extractRolePermissions(user);
+    const overrides = await this.getPermissionOverrides(user.id);
+    const effective = new Set<string>([...rolePermissions, ...overrides.allow]);
+    overrides.deny.forEach((p) => effective.delete(p));
+
+    return {
+      rolePermissions,
+      customPermissions: overrides.allow,
+      deniedPermissions: overrides.deny,
+      allPermissions: Array.from(effective),
+      roleNames,
+    };
+  }
+
+  async getAllUserPermissions(userId: string): Promise<{
+    rolePermissions: string[];
+    customPermissions: string[];
+    deniedPermissions: string[];
+    allPermissions: string[];
+    roleNames: string[];
+  }> {
+    if (!userId) {
+      return {
+        rolePermissions: [],
+        customPermissions: [],
+        deniedPermissions: [],
+        allPermissions: [],
+        roleNames: [],
+      };
+    }
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -407,24 +574,6 @@ export class UsersService {
       },
     });
 
-    const rolePerms = new Set<string>();
-    if (user?.roles) {
-      user.roles.forEach((ur: any) => {
-        if (ur.role?.permissions) {
-          ur.role.permissions.forEach((rp: any) => {
-            if (rp.permission?.name) rolePerms.add(rp.permission.name);
-          });
-        }
-      });
-    }
-
-    const customPerms = await this.getCustomPermissions(userId);
-    const allPerms = new Set<string>([...rolePerms, ...customPerms]);
-
-    return {
-      rolePermissions: Array.from(rolePerms),
-      customPermissions: customPerms,
-      allPermissions: Array.from(allPerms),
-    };
+    return this.computeUserPermissionState(user || { id: userId, roles: [] });
   }
 }

@@ -158,9 +158,13 @@ export default function DashboardLayout({
     const isLegacyAdmin = user?.email === "admin@globalsafety.com" || user?.email === "amrvbloggers@gmail.com";
     const effectiveRole = isLegacyAdmin ? "SUPER_ADMIN" : roleName;
 
-    // Extract database permissions
+    // Extract database role permissions
     const userPermissions = new Set<string>();
-    if (user?.roles) {
+    if (Array.isArray(user?.role_permissions)) {
+      user.role_permissions.forEach((p: string) => {
+        if (p) userPermissions.add(p);
+      });
+    } else if (user?.roles) {
       user.roles.forEach((ur: any) => {
         if (ur.role && ur.role.permissions) {
           ur.role.permissions.forEach((rp: any) => {
@@ -172,10 +176,17 @@ export default function DashboardLayout({
       });
     }
 
-    // Add individual worker custom permission overrides
-    if (Array.isArray((user as any)?.custom_permissions)) {
-      (user as any).custom_permissions.forEach((p: string) => {
+    // Add individual worker custom allow overrides
+    if (Array.isArray(user?.custom_permissions)) {
+      user.custom_permissions.forEach((p: string) => {
         if (p) userPermissions.add(p);
+      });
+    }
+
+    // Remove individual worker explicit deny overrides (deny takes precedence)
+    if (Array.isArray(user?.denied_permissions)) {
+      user.denied_permissions.forEach((p: string) => {
+        if (p) userPermissions.delete(p);
       });
     }
 
@@ -224,7 +235,11 @@ export default function DashboardLayout({
     };
 
     const allowed = allowedModulesForRole[effectiveRole] || [];
-    const isPermissionsLoaded = Array.isArray(user?.roles) || (Array.isArray((user as any)?.custom_permissions) && (user as any).custom_permissions.length > 0);
+    const isPermissionsLoaded =
+      Array.isArray(user?.roles) ||
+      Array.isArray(user?.role_permissions) ||
+      Array.isArray(user?.custom_permissions) ||
+      Array.isArray(user?.denied_permissions);
 
     return navigation.filter(item => {
       if (item.module === "ALL") return true;
@@ -232,10 +247,6 @@ export default function DashboardLayout({
       if (effectiveRole === "SUPER_ADMIN") {
         if (item.module === "FIELD_TASKS") return false;
         return true;
-      }
-
-      if (item.module === "FIELD_TASKS") {
-        return effectiveRole !== "CLIENT";
       }
 
       // Strictly evaluate dynamic permissions if they are loaded in the user object
@@ -303,7 +314,7 @@ export default function DashboardLayout({
     }
   }, [hydrated, token, logout, router]);
 
-  // Keep individual worker custom permissions synced in real-time
+  // Keep individual worker custom permissions and role permissions synced in real-time
   useEffect(() => {
     if (hydrated && token) {
       fetch(`${API_BASE_URL}/users/me/permissions`, {
@@ -311,13 +322,23 @@ export default function DashboardLayout({
       })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
-        if (data?.customPermissions && user) {
-          const currentCustom = JSON.stringify((user as any)?.custom_permissions || []);
-          const newCustom = JSON.stringify(data.customPermissions);
-          if (currentCustom !== newCustom) {
+        const latestUser = useAuthStore.getState().user;
+        if (data && latestUser) {
+          const nextRolePerms = Array.isArray(data.rolePermissions) ? data.rolePermissions : (latestUser.role_permissions || []);
+          const nextCustomPerms = Array.isArray(data.customPermissions) ? data.customPermissions : [];
+          const nextDeniedPerms = Array.isArray(data.deniedPermissions) ? data.deniedPermissions : [];
+
+          const changed =
+            JSON.stringify(latestUser.role_permissions || []) !== JSON.stringify(nextRolePerms) ||
+            JSON.stringify(latestUser.custom_permissions || []) !== JSON.stringify(nextCustomPerms) ||
+            JSON.stringify(latestUser.denied_permissions || []) !== JSON.stringify(nextDeniedPerms);
+
+          if (changed) {
             useAuthStore.getState().setAuth(token, {
-              ...user,
-              custom_permissions: data.customPermissions,
+              ...latestUser,
+              role_permissions: nextRolePerms,
+              custom_permissions: nextCustomPerms,
+              denied_permissions: nextDeniedPerms,
             });
           }
         }

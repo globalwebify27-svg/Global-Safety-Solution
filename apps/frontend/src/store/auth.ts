@@ -11,7 +11,9 @@ interface User {
   department?: string;
   role?: string;
   roles?: any[];
+  role_permissions?: string[];
   custom_permissions?: string[];
+  denied_permissions?: string[];
 }
 
 interface AuthState {

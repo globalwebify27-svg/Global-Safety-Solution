@@ -112,20 +112,6 @@ export class PermissionsGuard implements CanActivate {
           ur.role?.name === 'CLIENT' || ur.role?.name === 'CLIENTS',
       ) || (populatedUser.designation || '').toUpperCase().includes('CLIENT');
 
-    // For ALL internal active staff/employees (non-client users), grant access to document uploads, inspections, and field task operations
-    if (!isClientRole) {
-      const internalStaffPermissions = [
-        'CREATE_DOCUMENT', 'READ_DOCUMENT', 
-        'VIEW_FIELD_TASKS', 'UPDATE_TASK', 'CREATE_TASK', 'READ_TASK',
-        'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS',
-        'VIEW_PROJECTS', 'MANAGE_PROJECTS',
-        'VIEW_COMPLIANCE', 'MANAGE_COMPLIANCE'
-      ];
-      if (requiredPermissions.some((p) => internalStaffPermissions.includes(p))) {
-        return true;
-      }
-    }
-
     if (isClientRole && (request.method === 'GET' || requiredPermissions.every((p) => p.startsWith('READ_') || p.startsWith('VIEW_')))) {
       return true;
     }
@@ -143,23 +129,43 @@ export class PermissionsGuard implements CanActivate {
       });
     }
 
-    // Add individual worker custom permission overrides
-    if (Array.isArray(populatedUser.custom_permissions)) {
-      populatedUser.custom_permissions.forEach((p: string) => {
+    // Apply individual worker permission overrides (allow + explicit deny)
+    const deniedSet = new Set<string>();
+    if (Array.isArray(populatedUser.custom_permissions) || Array.isArray(populatedUser.denied_permissions)) {
+      (populatedUser.custom_permissions || []).forEach((p: string) => {
         if (p) userPermissions.add(p);
       });
+      (populatedUser.denied_permissions || []).forEach((p: string) => {
+        if (p) {
+          deniedSet.add(p);
+          userPermissions.delete(p);
+        }
+      });
     } else if (populatedUser.id) {
-      const customPerms = await this.usersService.getCustomPermissions(populatedUser.id);
-      if (Array.isArray(customPerms)) {
-        customPerms.forEach((p: string) => userPermissions.add(p));
+      if (typeof this.usersService.getPermissionOverrides === 'function') {
+        const overrides = await this.usersService.getPermissionOverrides(populatedUser.id);
+        overrides.allow.forEach((p) => userPermissions.add(p));
+        overrides.deny.forEach((p) => {
+          deniedSet.add(p);
+          userPermissions.delete(p);
+        });
+      } else {
+        const customPerms = await this.usersService.getCustomPermissions(populatedUser.id);
+        if (Array.isArray(customPerms)) {
+          customPerms.forEach((p: string) => userPermissions.add(p));
+        }
       }
     }
 
     const checkPermission = (required: string) => {
+      if (deniedSet.has(required)) return false;
       if (userPermissions.has(required)) return true;
       const mapped = PERMISSION_MAP[required];
       if (mapped) {
-        return mapped.some((m) => userPermissions.has(m));
+        if (mapped.length > 0 && deniedSet.has(mapped[0])) {
+          return false;
+        }
+        return mapped.some((m) => !deniedSet.has(m) && userPermissions.has(m));
       }
       return false;
     };

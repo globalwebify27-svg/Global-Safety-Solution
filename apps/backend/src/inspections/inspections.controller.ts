@@ -12,6 +12,8 @@ import {
 } from '@nestjs/common';
 import { InspectionsService } from './inspections.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import { Permissions } from '../auth/decorators/permissions.decorator';
 import {
   CreateInspectionDto,
   UpdateInspectionDto,
@@ -20,21 +22,24 @@ import {
 } from './dto/create-inspection.dto';
 
 @Controller('inspections')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 export class InspectionsController {
   constructor(private readonly inspectionsService: InspectionsService) {}
 
   @Post('item')
+  @Permissions('MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   addItem(@Body() data: AddInspectionItemDto) {
     return this.inspectionsService.addItem(data);
   }
 
   @Post()
+  @Permissions('MANAGE_INSPECTIONS')
   create(@Body() data: CreateInspectionDto) {
     return this.inspectionsService.create(data);
   }
 
   @Post('schedule/:workOrderId')
+  @Permissions('MANAGE_INSPECTIONS')
   schedule(
     @Param('workOrderId') workOrderId: string,
     @Body() body: { engineerId: string; scheduledDate: string },
@@ -47,31 +52,37 @@ export class InspectionsController {
   }
 
   @Get()
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   findAll(@Req() req: any) {
     return this.inspectionsService.findAll(req.user);
   }
 
   @Get('my')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   findMyInspections(@Req() req: any) {
     return this.inspectionsService.findByEngineer(req.user.userId);
   }
 
   @Get('engineer/:engineerId')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   findByEngineerId(@Param('engineerId') engineerId: string) {
     return this.inspectionsService.findByEngineer(engineerId);
   }
 
   @Get(':id')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   findOne(@Param('id') id: string) {
     return this.inspectionsService.findOne(id);
   }
 
   @Patch(':id')
+  @Permissions('MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   update(@Param('id') id: string, @Body() data: UpdateInspectionDto) {
     return this.inspectionsService.update(id, data);
   }
 
   @Patch('item/:itemId')
+  @Permissions('MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   updateItem(
     @Param('itemId') itemId: string,
     @Body() data: UpdateInspectionItemDto,
@@ -80,11 +91,13 @@ export class InspectionsController {
   }
 
   @Delete('item/:itemId')
+  @Permissions('MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS')
   deleteItem(@Param('itemId') itemId: string) {
     return this.inspectionsService.deleteItem(itemId);
   }
 
   @Get('item/:itemId/certificate-pdf')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS', 'READ_DOCUMENT')
   async downloadItemCertificate(
     @Param('itemId') itemId: string,
     @Res() res: any,
@@ -104,6 +117,7 @@ export class InspectionsController {
   }
 
   @Get(':id/certificate')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS', 'READ_DOCUMENT')
   async downloadCertificate(
     @Param('id') id: string,
     @Req() req: any,
@@ -119,6 +133,7 @@ export class InspectionsController {
   }
 
   @Get(':id/certificates/download-all')
+  @Permissions('VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS', 'READ_DOCUMENT')
   async downloadAllCertificates(
     @Param('id') id: string,
     @Res() res: any,
@@ -138,21 +153,25 @@ export class InspectionsController {
   }
 
   @Post(':id/approve')
+  @Permissions('MANAGE_INSPECTIONS')
   approve(@Param('id') id: string) {
     return this.inspectionsService.approve(id);
   }
 
   @Post(':id/reject')
+  @Permissions('MANAGE_INSPECTIONS')
   reject(@Param('id') id: string, @Body() body: { feedback: string }) {
     return this.inspectionsService.reject(id, body.feedback);
   }
 
   @Post(':id/send-schedule')
+  @Permissions('MANAGE_INSPECTIONS')
   sendScheduleEmail(@Param('id') id: string, @Body('email') email?: string) {
     return this.inspectionsService.sendScheduleEmail(id, email);
   }
 
   @Delete(':id')
+  @Permissions('MANAGE_INSPECTIONS')
   remove(@Param('id') id: string) {
     return this.inspectionsService.remove(id);
   }
