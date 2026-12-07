@@ -32,6 +32,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { validateAndCompressImage } from "@/lib/image-upload";
 import { toast } from "sonner";
 
 const openImageInNewTab = (url: string) => {
@@ -258,6 +259,7 @@ export default function InspectionsPage() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadedPhotoUrls, setUploadedPhotoUrls] = useState<string[]>([]);
   const [uploadingItems, setUploadingItems] = useState<Record<string, boolean>>({});
+  const [brokenPhotoUrls, setBrokenPhotoUrls] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const parseRemarksData = (remarks?: string | null): {
@@ -907,53 +909,6 @@ export default function InspectionsPage() {
     );
   };
 
-  const compressImage = (file: File, maxWidth = 1024, maxHeight = 1024, quality = 0.7): Promise<Blob> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = (event) => {
-        const img = new Image();
-        img.src = event.target?.result as string;
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
-
-          if (width > height) {
-            if (width > maxWidth) {
-              height = Math.round((height * maxWidth) / width);
-              width = maxWidth;
-            }
-          } else {
-            if (height > maxHeight) {
-              width = Math.round((width * maxHeight) / height);
-              height = maxHeight;
-            }
-          }
-
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, width, height);
-
-          canvas.toBlob(
-            (blob) => {
-              if (blob) {
-                resolve(blob);
-              } else {
-                reject(new Error('Canvas to Blob conversion failed'));
-              }
-            },
-            'image/jpeg',
-            quality
-          );
-        };
-        img.onerror = (err) => reject(err);
-      };
-      reader.onerror = (err) => reject(err);
-    });
-  };
-
   const handleItemPhotoUpload = async (itemId: string, files: FileList) => {
     if (files.length === 0 || !token) return;
     
@@ -969,34 +924,18 @@ export default function InspectionsPage() {
 
       for (let i = 0; i < filesArray.length; i++) {
         const file = filesArray[i];
-        
-        // 1. Size check: Max 10MB per file
-        const maxSize = 10 * 1024 * 1024;
-        if (file.size > maxSize) {
-          toast.error(`File "${file.name}" exceeds maximum allowed limit of 10MB.`);
-          skippedCount++;
-          continue;
-        }
 
-        // 2. Format check: Only images
-        const ext = file.name.split('.').pop()?.toLowerCase();
-        if (!['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext || '')) {
-          toast.error(`File "${file.name}" has an invalid format. Only image files (JPG, PNG, GIF, WEBP) are allowed.`);
-          skippedCount++;
-          continue;
-        }
-
-        let compressedFile: File | Blob = file;
+        let uploadFile: File;
         try {
-          // Compress the image down to under 150KB
-          const blob = await compressImage(file);
-          compressedFile = new File([blob], file.name.replace(/\.[^/.]+$/, "") + ".jpg", { type: 'image/jpeg' });
-        } catch (err) {
-          console.error("Compression failed, using original file", err);
+          uploadFile = await validateAndCompressImage(file);
+        } catch (err: any) {
+          toast.error(err?.message || `File "${file.name}" is not a valid image.`);
+          skippedCount++;
+          continue;
         }
 
         const formData = new FormData();
-        formData.append('file', compressedFile);
+        formData.append('file', uploadFile);
         formData.append('name', `Item Photo - ${selectedInspection?.client?.name || 'Inspection'} - Item ${itemId}`);
         formData.append('category', 'OTHER');
         if (selectedInspection?.client_id) {
@@ -1012,7 +951,8 @@ export default function InspectionsPage() {
           const data = await res.json();
           uploadedUrls.push(data.file_url);
         } else {
-          toast.error(`Failed to upload image "${file.name}".`);
+          const errData = await res.json().catch(() => ({}));
+          toast.error(errData?.message || `Failed to upload image "${file.name}".`);
           skippedCount++;
         }
       }
@@ -1028,7 +968,7 @@ export default function InspectionsPage() {
         } else {
           toast.success("All photos uploaded successfully!");
         }
-      } else if (skippedCount > 0) {
+      } else if (skippedCount > 1) {
         toast.error("No valid photos were uploaded.");
       }
     } catch (err) {
@@ -2744,14 +2684,25 @@ export default function InspectionsPage() {
                             <div className="space-y-2 pt-2">
                               {item.photo_url && parseItemPhotos(item.photo_url).length > 0 && (
                                 <div className="grid grid-cols-4 sm:grid-cols-6 gap-3 p-3 bg-muted/30 border border-border/50 rounded-xl">
-                                  {parseItemPhotos(item.photo_url).map((url, index) => (
+                                  {parseItemPhotos(item.photo_url).map((url, index) => {
+                                    const resolvedUrl = getAbsoluteFileUrl(url);
+                                    const isBroken = brokenPhotoUrls[resolvedUrl];
+                                    return (
                                     <div key={index} className="relative aspect-square rounded-xl overflow-hidden border border-border group shadow-sm bg-background">
-                                      <img 
-                                        src={getAbsoluteFileUrl(url)} 
-                                        alt={`Item photo ${index + 1}`} 
-                                        className="w-full h-full object-cover transition-all duration-300 group-hover:scale-110 cursor-pointer" 
-                                        onClick={() => openImageInNewTab(getAbsoluteFileUrl(url))}
-                                      />
+                                      {isBroken ? (
+                                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 p-2 text-center bg-muted/50 text-muted-foreground">
+                                          <AlertCircle className="w-5 h-5 text-amber-500" />
+                                          <span className="text-[10px] font-medium leading-tight">Invalid image</span>
+                                        </div>
+                                      ) : (
+                                        <img 
+                                          src={resolvedUrl} 
+                                          alt={`Item photo ${index + 1}`} 
+                                          className="w-full h-full object-cover transition-all duration-300 group-hover:scale-110 cursor-pointer" 
+                                          onClick={() => openImageInNewTab(resolvedUrl)}
+                                          onError={() => setBrokenPhotoUrls(prev => ({ ...prev, [resolvedUrl]: true }))}
+                                        />
+                                      )}
                                       <button
                                         type="button"
                                         onClick={async () => {
@@ -2763,7 +2714,8 @@ export default function InspectionsPage() {
                                         <X className="w-3 h-3" />
                                       </button>
                                     </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               )}
                               

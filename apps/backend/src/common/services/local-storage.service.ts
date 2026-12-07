@@ -61,6 +61,10 @@ export class LocalStorageService {
      * Throws BadRequestException with meaningful error messages on failure.
      */
     validateFile(fileBuffer: Buffer, originalName: string, fileMimeType?: string): void {
+        if (!fileBuffer || fileBuffer.length === 0) {
+            throw new BadRequestException('Uploaded file is empty.');
+        }
+
         // 1. File size check
         if (fileBuffer.length > MAX_FILE_SIZE_BYTES) {
             const sizeMB = (fileBuffer.length / (1024 * 1024)).toFixed(1);
@@ -78,7 +82,14 @@ export class LocalStorageService {
             if (fileMimeType.includes('pdf')) ext = '.pdf';
             else if (fileMimeType.includes('jpeg') || fileMimeType.includes('jpg')) ext = '.jpg';
             else if (fileMimeType.includes('png')) ext = '.png';
+            else if (fileMimeType.includes('gif')) ext = '.gif';
             else if (fileMimeType.includes('webp')) ext = '.webp';
+        }
+
+        if (!ext) {
+            throw new BadRequestException(
+                'Unable to determine file type. Please upload a file with a valid extension.',
+            );
         }
 
         // 3. Block dangerous executable extensions
@@ -89,16 +100,14 @@ export class LocalStorageService {
         }
 
         // 4. Check allowed extensions
-        if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
+        if (!ALLOWED_EXTENSIONS.has(ext)) {
             throw new BadRequestException(
                 `File type "${ext}" is not supported. Allowed: ${[...ALLOWED_EXTENSIONS].join(', ')}`,
             );
         }
 
-        // 5. MIME magic byte validation (cross-check extension vs actual file content)
-        if (ext && fileBuffer.length >= 4) {
-            this.validateMimeBytes(fileBuffer, ext);
-        }
+        // 5. MIME magic byte & structural validation (cross-check extension vs actual file content)
+        this.validateMimeBytes(fileBuffer, ext);
     }
 
     /**
@@ -116,7 +125,84 @@ export class LocalStorageService {
     }
 
     /**
-     * Validates file content magic bytes against the declared extension.
+     * Validates JPEG marker framing, bounds, SOF dimensions, and SOS presence
+     * to reject truncated or corrupted JPEG payloads that happen to start with FF D8 FF.
+     */
+    private isValidJpegBuffer(buffer: Buffer): boolean {
+        if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+            return false;
+        }
+
+        let offset = 2;
+        let hasSof = false;
+        let hasSos = false;
+
+        while (offset < buffer.length) {
+            if (buffer[offset] !== 0xff) {
+                return false;
+            }
+            while (offset < buffer.length && buffer[offset] === 0xff) {
+                offset++;
+            }
+            if (offset >= buffer.length) {
+                break;
+            }
+
+            const marker = buffer[offset++];
+            if (marker === 0x00) {
+                return false;
+            }
+
+            // Standalone markers without length field
+            if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+                continue;
+            }
+            if (marker === 0xd9) {
+                break;
+            }
+
+            if (offset + 2 > buffer.length) {
+                return false;
+            }
+            const segLen = buffer.readUInt16BE(offset);
+            if (segLen < 2 || offset + segLen > buffer.length) {
+                return false;
+            }
+
+            const isSof =
+                (marker >= 0xc0 && marker <= 0xc3) ||
+                (marker >= 0xc5 && marker <= 0xc7) ||
+                (marker >= 0xc9 && marker <= 0xcb) ||
+                (marker >= 0xcd && marker <= 0xcf);
+
+            if (isSof) {
+                if (segLen < 8) {
+                    return false;
+                }
+                const height = buffer.readUInt16BE(offset + 3);
+                const width = buffer.readUInt16BE(offset + 5);
+                if (width <= 0 || height <= 0) {
+                    return false;
+                }
+                hasSof = true;
+            }
+
+            if (marker === 0xda) {
+                if (offset + segLen >= buffer.length) {
+                    return false;
+                }
+                hasSos = true;
+                break;
+            }
+
+            offset += segLen;
+        }
+
+        return hasSof && hasSos;
+    }
+
+    /**
+     * Validates file content magic bytes and image headers against the declared extension.
      */
     private validateMimeBytes(buffer: Buffer, ext: string): void {
         // Standard ISO 32000-1 allows %PDF to appear anywhere within the first 1024-2048 bytes
@@ -125,6 +211,56 @@ export class LocalStorageService {
             const headerLimit = Math.min(buffer.length, 2048);
             const header = buffer.subarray(0, headerLimit).toString('latin1');
             if (!header.includes('%PDF')) {
+                throw new BadRequestException(
+                    `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,
+                );
+            }
+            return;
+        }
+
+        if (ext === '.jpg' || ext === '.jpeg') {
+            if (!this.isValidJpegBuffer(buffer)) {
+                throw new BadRequestException(
+                    `File content is not a valid JPEG image. The file may be corrupted or misnamed.`,
+                );
+            }
+            return;
+        }
+
+        if (ext === '.png') {
+            const pngSig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+            const hasSig =
+                buffer.length >= 24 &&
+                pngSig.every((byte, idx) => buffer[idx] === byte) &&
+                buffer.subarray(12, 16).toString('ascii') === 'IHDR';
+            if (!hasSig || buffer.readUInt32BE(16) <= 0 || buffer.readUInt32BE(20) <= 0) {
+                throw new BadRequestException(
+                    `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,
+                );
+            }
+            return;
+        }
+
+        if (ext === '.gif') {
+            const header = buffer.length >= 10 ? buffer.subarray(0, 6).toString('ascii') : '';
+            const validGif =
+                (header === 'GIF87a' || header === 'GIF89a') &&
+                buffer.readUInt16LE(6) > 0 &&
+                buffer.readUInt16LE(8) > 0;
+            if (!validGif) {
+                throw new BadRequestException(
+                    `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,
+                );
+            }
+            return;
+        }
+
+        if (ext === '.webp') {
+            const validWebp =
+                buffer.length >= 12 &&
+                buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+                buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+            if (!validWebp) {
                 throw new BadRequestException(
                     `File content does not match the declared file type "${ext}". The file may be corrupted or misnamed.`,
                 );
