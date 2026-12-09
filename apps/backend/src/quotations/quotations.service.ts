@@ -2,7 +2,12 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
+  UnauthorizedException,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
@@ -345,7 +350,7 @@ export class QuotationsService {
     const taxAmount = cgst + sgst + igst;
     const totalAmount = taxableValue + taxAmount;
 
-    return this.prisma.$transaction(async (tx: any) => {
+    const updatedQuotation = await this.prisma.$transaction(async (tx: any) => {
       // Delete existing line items
       await tx.quoteItem.deleteMany({
         where: { quotation_id: id }
@@ -377,9 +382,29 @@ export class QuotationsService {
         include: { items: { orderBy: { sort_order: 'asc' } }, lead: true, client: true },
       });
     });
+
+    // Invalidate cached PDF so subsequent previews/downloads reflect updated line items
+    try {
+      const cachedPdfPath = this.getCanonicalQuotationPdfPath(id);
+      if (fs.existsSync(cachedPdfPath)) {
+        fs.unlinkSync(cachedPdfPath);
+      }
+    } catch {
+      // Non-fatal cache cleanup
+    }
+
+    return updatedQuotation;
   }
 
   async remove(id: string) {
+    try {
+      const cachedPdfPath = this.getCanonicalQuotationPdfPath(id);
+      if (fs.existsSync(cachedPdfPath)) {
+        fs.unlinkSync(cachedPdfPath);
+      }
+    } catch {
+      // Non-fatal cache cleanup
+    }
     return this.prisma.quotation.delete({
       where: { id },
     });
@@ -831,6 +856,281 @@ export class QuotationsService {
     }
   }
 
+  private getProposalTokenSecret(): string {
+    return (
+      process.env.PROPOSAL_TOKEN_SECRET ||
+      process.env.JWT_SECRET ||
+      'fallback_secret_for_development'
+    );
+  }
+
+  generateProposalToken(
+    quotation: { id: string; quote_number: string; valid_until?: Date | string | null },
+    recipientEmail?: string,
+  ): string {
+    const now = Date.now();
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+    let validUntilMs = 0;
+    if (quotation.valid_until) {
+      const parsed = new Date(quotation.valid_until);
+      if (!isNaN(parsed.getTime())) {
+        validUntilMs = parsed.getTime() + 24 * 60 * 60 * 1000 - 1;
+      }
+    }
+    const exp = Math.max(now + thirtyDaysMs, validUntilMs);
+    const payload = {
+      qid: quotation.id,
+      qno: quotation.quote_number,
+      email: (recipientEmail || '').trim().toLowerCase(),
+      purpose: 'QUOTATION_PROPOSAL',
+      iat: now,
+      exp,
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sigB64 = crypto
+      .createHmac('sha256', this.getProposalTokenSecret())
+      .update(payloadB64)
+      .digest('base64url');
+    return `${payloadB64}.${sigB64}`;
+  }
+
+  verifyProposalToken(quotationId: string, token?: string) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) {
+      throw new UnauthorizedException('Proposal access token is required.');
+    }
+
+    const parts = cleanToken.split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      throw new UnauthorizedException('Invalid proposal access token.');
+    }
+
+    const [payloadB64, sigB64] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', this.getProposalTokenSecret())
+      .update(payloadB64)
+      .digest();
+
+    let providedSig: Buffer;
+    try {
+      providedSig = Buffer.from(sigB64, 'base64url');
+    } catch {
+      throw new UnauthorizedException('Malformed proposal access token.');
+    }
+
+    if (
+      providedSig.length !== expectedSig.length ||
+      !crypto.timingSafeEqual(providedSig, expectedSig)
+    ) {
+      throw new ForbiddenException('Invalid or tampered proposal token.');
+    }
+
+    let payload: any;
+    try {
+      payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      throw new UnauthorizedException('Unreadable proposal token payload.');
+    }
+
+    if (
+      !payload ||
+      payload.purpose !== 'QUOTATION_PROPOSAL' ||
+      payload.qid !== quotationId
+    ) {
+      throw new ForbiddenException('Token is not authorized for this quotation.');
+    }
+
+    if (typeof payload.exp !== 'number' || Date.now() > payload.exp) {
+      throw new UnauthorizedException('This proposal link has expired. Please request a fresh proposal link.');
+    }
+
+    return payload;
+  }
+
+  private sanitizePublicQuotation(quotation: any) {
+    return {
+      id: quotation.id,
+      quote_number: quotation.quote_number,
+      date: quotation.date,
+      valid_until: quotation.valid_until,
+      status: quotation.status,
+      subtotal: Number(quotation.subtotal || 0),
+      discount: Number(quotation.discount || 0),
+      tax_amount: Number(quotation.tax_amount || 0),
+      cgst: Number(quotation.cgst || 0),
+      sgst: Number(quotation.sgst || 0),
+      igst: Number(quotation.igst || 0),
+      total_amount: Number(quotation.total_amount || 0),
+      notes: quotation.notes || null,
+      billing_address:
+        quotation.billing_address || quotation.client?.billing_address || null,
+      authorized_rep_name:
+        quotation.authorized_rep_name ||
+        quotation.client?.contact_person ||
+        quotation.lead?.contact_person ||
+        null,
+      authorized_rep_designation: quotation.authorized_rep_designation || null,
+      recipient: {
+        name:
+          quotation.client?.name ||
+          quotation.lead?.company_name ||
+          'Valued Client',
+        contact_person:
+          quotation.client?.contact_person ||
+          quotation.lead?.contact_person ||
+          null,
+      },
+      items: (quotation.items || []).map((item: any) => ({
+        id: item.id,
+        description: item.description,
+        quantity: Number(item.quantity || 0),
+        uom: item.uom || 'NOS',
+        unit_price: Number(item.unit_price || 0),
+        total: Number(item.total || 0),
+      })),
+    };
+  }
+
+  async getPublicProposalByToken(quotationId: string, token?: string) {
+    this.verifyProposalToken(quotationId, token);
+
+    const quotation = await this.prisma.quotation.findUnique({
+      where: { id: quotationId },
+      include: {
+        items: { orderBy: { sort_order: 'asc' } },
+        lead: true,
+        client: true,
+      },
+    });
+
+    if (!quotation) {
+      throw new NotFoundException('Quotation not found.');
+    }
+
+    return this.sanitizePublicQuotation(quotation);
+  }
+
+  async acceptProposalWithToken(
+    quotationId: string,
+    token?: string,
+    acceptedByName?: string,
+  ) {
+    const payload = this.verifyProposalToken(quotationId, token);
+
+    const quotation = await this.prisma.quotation.findUnique({
+      where: { id: quotationId },
+      include: {
+        items: { orderBy: { sort_order: 'asc' } },
+        lead: true,
+        client: true,
+      },
+    });
+
+    if (!quotation) {
+      throw new NotFoundException('Quotation not found.');
+    }
+
+    if (quotation.status === 'REJECTED' || quotation.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be accepted.`,
+      );
+    }
+
+    if (quotation.status === 'ACCEPTED') {
+      return {
+        success: true,
+        alreadyAccepted: true,
+        message: `Quotation ${quotation.quote_number} has already been accepted.`,
+        quotation: this.sanitizePublicQuotation(quotation),
+      };
+    }
+
+    await this.updateStatus(quotationId, 'ACCEPTED');
+
+    const updated = await this.prisma.quotation.findUnique({
+      where: { id: quotationId },
+      include: {
+        items: { orderBy: { sort_order: 'asc' } },
+        lead: true,
+        client: true,
+      },
+    });
+
+    try {
+      const actor = acceptedByName?.trim() || payload?.email || quotation.client?.name || quotation.lead?.company_name || 'Client';
+      await this.notificationsService.notifyAdmins(
+        'Quotation Proposal Accepted',
+        `Quotation ${quotation.quote_number} was accepted online by ${actor}.`,
+        'SUCCESS',
+        '/dashboard/quotations',
+      );
+    } catch {
+      // Non-fatal notification failure
+    }
+
+    return {
+      success: true,
+      alreadyAccepted: false,
+      message: `Quotation ${quotation.quote_number} has been accepted!`,
+      quotation: this.sanitizePublicQuotation(updated || { ...quotation, status: 'ACCEPTED' }),
+    };
+  }
+
+  private getCanonicalQuotationPdfPath(quotationId: string): string {
+    const safeId = String(quotationId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return path.join(getPersistentUploadsDir(), 'quotations', `${safeId}.pdf`);
+  }
+
+  private sanitizePdfFilename(quoteNumber: string): string {
+    const cleanNum = String(quoteNumber || 'Quotation')
+      .trim()
+      .replace(/[\/\\:*?"<>|]+/g, '-');
+    return `Quotation-${cleanNum}.pdf`;
+  }
+
+  async getQuotationPdfForUser(
+    quotationId: string,
+    userPayload?: any,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const quotation = await this.prisma.quotation.findUnique({
+      where: { id: quotationId },
+      include: { client: true, lead: true },
+    });
+
+    if (!quotation) {
+      throw new NotFoundException('Quotation not found.');
+    }
+
+    if (userPayload) {
+      const userId = userPayload.userId || userPayload.id || userPayload.sub;
+      if (userId) {
+        const user = await this.prisma.user.findUnique({
+          where: { id: userId },
+          include: { roles: { include: { role: true } } },
+        });
+        const isClient =
+          user?.roles?.some(
+            (ur: any) => ur.role?.name === 'CLIENT' || ur.role?.name === 'CLIENTS',
+          ) || (user?.designation || '').toUpperCase().includes('CLIENT');
+
+        if (isClient) {
+          const clientRecord = user?.email
+            ? await this.prisma.client.findFirst({ where: { email: user.email } })
+            : null;
+          const ownsQuotation =
+            Boolean(clientRecord?.id) &&
+            (quotation.client_id === clientRecord?.id ||
+              quotation.lead?.client_id === clientRecord?.id);
+          if (!ownsQuotation) {
+            throw new ForbiddenException('You are not authorized to access this quotation PDF.');
+          }
+        }
+      }
+    }
+
+    return this.getOrCreateQuotationPdf(quotationId);
+  }
+
   async sendQuotationProposal(id: string, recipientEmail?: string) {
     const quotation = await this.prisma.quotation.findUnique({
       where: { id },
@@ -846,13 +1146,21 @@ export class QuotationsService {
       throw new BadRequestException('Client email address is missing for this quotation.');
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
+    const frontendUrl = (
+      process.env.FRONTEND_URL || 'https://global-safety-solution.vercel.app'
+    ).replace(/\/$/, '');
+    const proposalToken = this.generateProposalToken(quotation, emailTo);
+    const reviewLink = `${frontendUrl}/verify/proposal/${quotation.id}?action=review&token=${encodeURIComponent(proposalToken)}`;
+    const acceptLink = `${frontendUrl}/verify/proposal/${quotation.id}?action=accept&token=${encodeURIComponent(proposalToken)}`;
+
     const context = {
       client_name: quotation.client?.name || quotation.lead?.company_name || 'Valued Client',
       quotation_number: quotation.quote_number,
       total_amount: quotation.total_amount ? Number(quotation.total_amount).toLocaleString('en-IN') : '0.00',
       amount: quotation.total_amount ? `Rs. ${Number(quotation.total_amount).toLocaleString('en-IN')}` : 'Rs. 0.00',
-      acceptance_link: `${frontendUrl}/verify/proposal/${quotation.id}`,
+      review_link: reviewLink,
+      accept_link: acceptLink,
+      acceptance_link: reviewLink,
     };
 
     // 1. Get/Generate the Quotation PDF
@@ -879,11 +1187,13 @@ export class QuotationsService {
       module: 'QUOTATIONS',
     });
 
-    // Update status to SENT
-    await this.prisma.quotation.update({
-      where: { id },
-      data: { status: 'SENT' },
-    });
+    // Update status to SENT (preserve ACCEPTED if already accepted)
+    if (quotation.status === 'DRAFT') {
+      await this.prisma.quotation.update({
+        where: { id },
+        data: { status: 'SENT' },
+      });
+    }
 
     const isSkipped = (result as any)?.status === 'SKIPPED_DISABLED';
 
@@ -896,7 +1206,10 @@ export class QuotationsService {
     };
   }
 
-  async getOrCreateQuotationPdf(quotationId: string): Promise<{ buffer: Buffer, filename: string }> {
+  async getOrCreateQuotationPdf(
+    quotationId: string,
+    forceRegenerate: boolean = false,
+  ): Promise<{ buffer: Buffer; filename: string }> {
     const quotation = await this.prisma.quotation.findUnique({
       where: { id: quotationId },
       include: { client: true, lead: true, items: { orderBy: { sort_order: 'asc' } } },
@@ -906,58 +1219,80 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
-    const filename = `Quotation-${quotation.quote_number}.pdf`;
+    const filename = this.sanitizePdfFilename(quotation.quote_number);
+    const canonicalPath = this.getCanonicalQuotationPdfPath(quotation.id);
+    const canonicalUrl = `/quotations/${quotation.id}/pdf`;
 
-    // 1. Check if the document already exists in DB
-    const existingDoc = await this.prisma.document.findFirst({
-      where: {
-        name: filename,
-        OR: [
-          { client_id: quotation.client_id || undefined },
-          { lead_id: quotation.lead_id || undefined },
-        ].filter(Boolean) as any,
-      },
-    });
-
-    if (existingDoc) {
-      // Find filename from URL
-      const parts = existingDoc.file_url.split('/');
-      const uniqueFileName = parts[parts.length - 1];
-      
-      // Try to read it from persistent_uploads
-      const fs = require('fs');
-      const path = require('path');
-      const uploadDir = getPersistentUploadsDir();
-      const filePath = path.join(uploadDir, uniqueFileName);
-
-      if (fs.existsSync(filePath)) {
-        try {
-          const buffer = fs.readFileSync(filePath);
+    // 1. Serve cached canonical PDF if present, non-empty, and newer than last quotation update
+    if (!forceRegenerate && fs.existsSync(canonicalPath)) {
+      try {
+        const stat = fs.statSync(canonicalPath);
+        const updatedMs = quotation.updated_at ? new Date(quotation.updated_at).getTime() : 0;
+        if (stat.isFile() && stat.size > 0 && stat.mtimeMs >= updatedMs) {
+          const buffer = fs.readFileSync(canonicalPath);
           return { buffer, filename };
-        } catch (e) {
-          // Ignore and fall back to regeneration
         }
+      } catch {
+        // Fall through to regeneration
       }
     }
 
-    // 2. Generate a new PDF using PDFKit
+    // 2. Generate a fresh PDF using PDFKit
     const buffer = await this.generateQuotationPdfBuffer(quotation);
 
-    // Save file via LocalStorageService
-    const fileUrl = await this.localStorageService.saveFile(buffer, filename, 'application/pdf');
+    // Persist canonically in persistent_uploads/quotations/<id>.pdf (best-effort)
+    try {
+      const dir = path.dirname(canonicalPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      await fs.promises.writeFile(canonicalPath, buffer);
+    } catch (writeErr: any) {
+      console.warn('[QuotationPDF] Non-fatal disk cache write warning:', writeErr?.message);
+    }
 
-    // Create a Document record in DB for tracking/Vault
-    await this.prisma.document.create({
-      data: {
-        name: filename,
-        file_url: fileUrl,
-        file_type: 'PDF',
-        file_size: buffer.length,
-        category: 'QUOTATION',
-        client_id: quotation.client_id || null,
-        lead_id: quotation.lead_id || null,
-      },
-    });
+    // 3. Upsert Document record in Vault with portable endpoint URL `/quotations/:id/pdf`
+    try {
+      const legacyFilename = `Quotation-${quotation.quote_number}.pdf`;
+      const existingDoc = await this.prisma.document.findFirst({
+        where: {
+          category: 'QUOTATION',
+          OR: [
+            { file_url: canonicalUrl },
+            { name: filename },
+            { name: legacyFilename },
+          ],
+        },
+      });
+
+      if (existingDoc) {
+        await this.prisma.document.update({
+          where: { id: existingDoc.id },
+          data: {
+            name: filename,
+            file_url: canonicalUrl,
+            file_type: 'PDF',
+            file_size: buffer.length,
+            client_id: quotation.client_id || existingDoc.client_id,
+            lead_id: quotation.lead_id || existingDoc.lead_id,
+          },
+        });
+      } else {
+        await this.prisma.document.create({
+          data: {
+            name: filename,
+            file_url: canonicalUrl,
+            file_type: 'PDF',
+            file_size: buffer.length,
+            category: 'QUOTATION',
+            client_id: quotation.client_id || null,
+            lead_id: quotation.lead_id || null,
+          },
+        });
+      }
+    } catch (docErr: any) {
+      console.warn('[QuotationPDF] Non-fatal Vault sync warning:', docErr?.message);
+    }
 
     return { buffer, filename };
   }

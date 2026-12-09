@@ -153,6 +153,8 @@ export function loadDefaultCompanyLogoBuffer(): Buffer | null {
   const candidates = [
     path.join(__dirname, 'assets', 'gss-logo.png'),
     path.join(__dirname, '..', 'assets', 'gss-logo.png'),
+    path.join(process.cwd(), 'assets', 'gss-logo.png'),
+    path.join(process.cwd(), 'dist', 'assets', 'gss-logo.png'),
     path.join(process.cwd(), 'src', 'assets', 'gss-logo.png'),
     path.join(process.cwd(), 'apps', 'backend', 'src', 'assets', 'gss-logo.png'),
   ];
@@ -174,7 +176,8 @@ export function loadDefaultCompanyLogoBuffer(): Buffer | null {
 export function buildPayslipPdfBuffer(data: PayslipPdfData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const PDFDocument = require('pdfkit');
+    const _PDFDocument = require('pdfkit');
+    const PDFDocument = _PDFDocument?.default || _PDFDocument;
 
     const marginX = 28;
     const marginTop = 26;

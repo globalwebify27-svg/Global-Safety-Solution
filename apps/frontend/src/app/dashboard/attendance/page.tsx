@@ -513,6 +513,11 @@ export default function AttendancePage() {
                             <span className="text-foreground/80 font-medium tabular-nums">{record.check_in ? new Date(record.check_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "--:--"}</span>
                             <ArrowRightLeft className="w-3 h-3 text-muted-foreground" />
                             <span className="text-foreground/80 font-medium tabular-nums">{record.check_out ? new Date(record.check_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "--:--"}</span>
+                            {record.location_out?.includes("Auto Punch-Out") && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[9px] font-bold uppercase tracking-wider border border-amber-500/20">
+                                Auto
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-6 py-4">

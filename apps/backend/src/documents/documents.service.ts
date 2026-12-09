@@ -631,14 +631,45 @@ export class DocumentsService {
         orderBy: { created_at: 'desc' },
       });
 
+      const quotationLookup = new Map<string, string>();
+      const quotationDocsNeedingHeal = docs.filter(
+        (d: any) =>
+          String(d.category || '').toUpperCase() === 'QUOTATION' &&
+          !String(d.file_url || '').startsWith('/quotations/'),
+      );
+      if (quotationDocsNeedingHeal.length > 0 && this.prisma.quotation?.findMany) {
+        try {
+          const allQuotes = await this.prisma.quotation.findMany({
+            select: { id: true, quote_number: true },
+          });
+          for (const q of allQuotes || []) {
+            quotationLookup.set(`Quotation-${q.quote_number}.pdf`.toLowerCase(), q.id);
+            const sanitized = `Quotation-${String(q.quote_number).replace(/[\/\\:*?"<>|]+/g, '-')}.pdf`.toLowerCase();
+            quotationLookup.set(sanitized, q.id);
+          }
+        } catch {
+          // Non-fatal quotation lookup
+        }
+      }
+
       return docs.map((d: any) => {
-        if (!d.expiry_date) return d;
+        let resolvedDoc = d;
+        if (
+          String(d.category || '').toUpperCase() === 'QUOTATION' &&
+          !String(d.file_url || '').startsWith('/quotations/')
+        ) {
+          const matchedQuoteId = quotationLookup.get(String(d.name || '').trim().toLowerCase());
+          if (matchedQuoteId) {
+            resolvedDoc = { ...d, file_url: `/quotations/${matchedQuoteId}/pdf` };
+          }
+        }
+        if (!resolvedDoc.expiry_date) return resolvedDoc;
         const computed = computeCertificateStatus(
-          d.expiry_date,
-          d.notification_lead_days ?? 30,
+          resolvedDoc.expiry_date,
+          resolvedDoc.notification_lead_days ?? 30,
         );
         return {
-          ...d,
+          ...resolvedDoc,
           computed_status: computed.status,
           days_remaining: computed.daysRemaining,
         };
@@ -681,8 +712,30 @@ export class DocumentsService {
       }
     }
 
+    let resolvedDoc: any = doc;
+    if (
+      String(doc.category || '').toUpperCase() === 'QUOTATION' &&
+      !String(doc.file_url || '').startsWith('/quotations/') &&
+      this.prisma.quotation?.findFirst
+    ) {
+      try {
+        const match = String(doc.name || '').match(/^Quotation-(.+)\.pdf$/i);
+        if (match && match[1]) {
+          const q = await this.prisma.quotation.findFirst({
+            where: { quote_number: match[1] },
+            select: { id: true },
+          });
+          if (q) {
+            resolvedDoc = { ...doc, file_url: `/quotations/${q.id}/pdf` };
+          }
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
     return {
-      ...doc,
+      ...resolvedDoc,
       certificate,
       template
     };
@@ -1249,7 +1302,8 @@ export class DocumentsService {
 
   private async createCertificatePdfBuffer(doc: any): Promise<Buffer> {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const PDFDocument = require('pdfkit');
+    const _PDFDocument = require('pdfkit');
+    const PDFDocument = _PDFDocument?.default || _PDFDocument;
     return new Promise((resolve, reject) => {
       try {
         const pdfDoc = new PDFDocument({ margin: 40, size: 'A4' });

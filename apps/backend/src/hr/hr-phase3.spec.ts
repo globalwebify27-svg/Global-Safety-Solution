@@ -303,4 +303,37 @@ describe('Phase 3: PaySlipFormat9 PDFKit Generator & Payslip API', () => {
       ForbiddenException,
     );
   });
+
+  it('handles legacy empty attendance_snapshot and invalid join_date gracefully without 500 error', async () => {
+    userStore.set('emp-legacy', {
+      id: 'emp-legacy',
+      name: 'Legacy Employee',
+      email: 'legacy@gss.test',
+      join_date: 'invalid-date',
+      is_active: true,
+      roles: [{ role: { name: 'EMPLOYEE', permissions: [] } }],
+    });
+    payrollStore.set('pay-legacy', {
+      id: 'pay-legacy',
+      user_id: 'emp-legacy',
+      month: 12,
+      year: 2026,
+      base_salary: 30000,
+      bonus: 0,
+      deductions: 0,
+      pf_deduction: 0,
+      esi_deduction: 0,
+      gross_earnings: 30000,
+      total_deductions: 0,
+      net_pay: 30000,
+      status: 'PAID',
+      is_locked: true,
+      components_snapshot: '{"bad": true}',
+      attendance_snapshot: '{}',
+    });
+
+    const result = await hrService.generatePayslipPdf('pay-legacy', 'emp-legacy');
+    expect(result.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(result.filename).toBe('Payslip_Legacy_Employee_December_2026.pdf');
+  });
 });

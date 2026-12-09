@@ -106,14 +106,23 @@ export class HRController {
     @Req() req: any,
     @Res() res: Response,
   ) {
-    const requesterId = req.user?.userId || req.user?.id || req.user?.sub;
-    const { buffer, filename } = await this.hrService.generatePayslipPdf(id, requesterId);
-    res.set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition':
-        view === 'true' ? `inline; filename="${filename}"` : `attachment; filename="${filename}"`,
-      'Content-Length': buffer.length,
-    });
-    res.send(buffer);
+    try {
+      const requesterId = req.user?.userId || req.user?.id || req.user?.sub;
+      const { buffer, filename } = await this.hrService.generatePayslipPdf(id, requesterId);
+      const safeFilename = filename.replace(/["\\\r\n]/g, '_');
+      res.set({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition':
+          view === 'true' ? `inline; filename="${safeFilename}"` : `attachment; filename="${safeFilename}"`,
+        'Content-Length': buffer.length,
+        'Cache-Control': 'no-store',
+      });
+      res.send(buffer);
+    } catch (err: any) {
+      console.error('[Payslip Error] hr/payroll/:id/payslip failed:', err?.stack || err?.message || err);
+      const status = typeof err?.getStatus === 'function' ? err.getStatus() : err?.status || 500;
+      const message = err?.message || 'Failed to generate payslip PDF';
+      res.status(status).json({ statusCode: status, message });
+    }
   }
 }

@@ -278,12 +278,24 @@ export class EmailManagementService implements OnModuleInit {
       }
 
       const byCode = new Map<string, any>();
+      const defaultByCode = new Map<string, any>(
+        defaultTemplates.map((d) => [d.code, d]),
+      );
       for (const tpl of dbTemplates) {
-        byCode.set(String(tpl.code).toUpperCase(), tpl);
+        const code = String(tpl.code).toUpperCase();
+        if (
+          code === 'QUOTATION_PROPOSAL' &&
+          tpl.is_default_customized === false &&
+          defaultByCode.has(code)
+        ) {
+          byCode.set(code, { ...tpl, ...defaultByCode.get(code), id: tpl.id });
+        } else {
+          byCode.set(code, tpl);
+        }
       }
 
       // Merge any missing system defaults alongside DB overrides + custom templates
-      const merged = [...dbTemplates];
+      const merged = Array.from(byCode.values());
       for (const def of defaultTemplates) {
         if (!byCode.has(def.code)) {
           merged.push(def as any);

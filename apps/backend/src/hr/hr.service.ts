@@ -773,11 +773,27 @@ export class HRService {
       settingsMap[String(r.key)] = String(r.value || '');
     }
 
-    // Resolve Attendance Summary: prefer snapshotted JSON, fallback to real DB query
+    // Resolve Attendance Summary: prefer valid snapshotted JSON, fallback to real DB query
     let attendanceSummary: AttendanceSummarySnapshot | null = null;
     if (record.attendance_snapshot) {
       try {
-        attendanceSummary = JSON.parse(record.attendance_snapshot);
+        const parsed = JSON.parse(record.attendance_snapshot);
+        if (parsed && typeof parsed === 'object' && typeof parsed.total_days === 'number') {
+          attendanceSummary = {
+            total_days: Number(parsed.total_days || 0),
+            present: Number(parsed.present || 0),
+            weekly_off: Number(parsed.weekly_off || 0),
+            week_off_present: Number(parsed.week_off_present || 0),
+            absent: Number(parsed.absent || 0),
+            od_wfh: Number(parsed.od_wfh || 0),
+            el: Number(parsed.el || 0),
+            lwp: Number(parsed.lwp || 0),
+            rhp: Number(parsed.rhp || 0),
+            half_leave: Number(parsed.half_leave || 0),
+            comp_off: Number(parsed.comp_off || 0),
+            payable_days: Number(parsed.payable_days || 0),
+          };
+        }
       } catch {
         attendanceSummary = null;
       }
@@ -899,15 +915,18 @@ export class HRService {
       'November',
       'December',
     ];
-    const monthName = monthNames[(record.month || 1) - 1] || `Month ${record.month}`;
+    const monthIdx = Math.max(0, Math.min(11, (Number(record.month) || 1) - 1));
+    const monthName = monthNames[monthIdx] || `Month ${record.month}`;
 
-    const dojFormatted = emp.join_date
-      ? new Date(emp.join_date).toLocaleDateString('en-GB', {
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
-        })
-      : 'N/A';
+    const parsedJoinDate = emp.join_date ? new Date(emp.join_date) : null;
+    const dojFormatted =
+      parsedJoinDate && !isNaN(parsedJoinDate.getTime())
+        ? parsedJoinDate.toLocaleDateString('en-GB', {
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+          })
+        : 'N/A';
 
     const buffer = await buildPayslipPdfBuffer({
       company: {

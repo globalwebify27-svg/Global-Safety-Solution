@@ -6,9 +6,12 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   UseGuards,
   Req,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { QuotationsService } from './quotations.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -35,6 +38,38 @@ export class QuotationsController {
   @Permissions('MANAGE_QUOTATIONS')
   quickQuote(@Param('leadId') leadId: string) {
     return this.quotationsService.quickQuote(leadId);
+  }
+
+  @Get(':id/pdf')
+  @Permissions('VIEW_QUOTATIONS', 'MANAGE_QUOTATIONS')
+  async downloadPdf(
+    @Param('id') id: string,
+    @Query('view') view: string,
+    @Req() req: any,
+    @Res() res: Response,
+  ) {
+    try {
+      const { buffer, filename } = await this.quotationsService.getQuotationPdfForUser(
+        id,
+        req.user,
+      );
+      const safeFilename = filename.replace(/["\\\r\n]/g, '_');
+      res.set({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition':
+          view === 'true'
+            ? `inline; filename="${safeFilename}"`
+            : `attachment; filename="${safeFilename}"`,
+        'Content-Length': buffer.length,
+        'Cache-Control': 'no-store',
+      });
+      res.send(buffer);
+    } catch (err: any) {
+      console.error('[Quotation PDF Error] quotations/:id/pdf failed:', err?.stack || err?.message || err);
+      const status = typeof err?.getStatus === 'function' ? err.getStatus() : err?.status || 500;
+      const message = err?.message || 'Failed to generate quotation PDF';
+      res.status(status).json({ statusCode: status, message });
+    }
   }
 
   @Get(':id')

@@ -11,6 +11,7 @@ import {
   Filter, 
   FileText, 
   Download,
+  Eye,
   Clock,
   CheckCircle2,
   AlertCircle,
@@ -71,6 +72,7 @@ function QuotationsContent() {
   const [open, setOpen] = useState(false);
   const [openView, setOpenView] = useState(false);
   const [selectedQuote, setSelectedQuote] = useState<any>(null);
+  const [downloadingQuoteId, setDownloadingQuoteId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const { token, user } = useAuthStore();
   const roleName = user?.roles?.[0]?.role?.name || "";
@@ -269,56 +271,49 @@ function QuotationsContent() {
     }
   };
 
-  const handleDownload = (quote: Quotation) => {
-    setSelectedQuote(quote);
-    setTimeout(() => {
-        const printContent = document.getElementById('quotation-print-area');
-        if (!printContent) return;
-        
-        const iframe = document.createElement('iframe');
-        iframe.style.position = 'fixed';
-        iframe.style.right = '0';
-        iframe.style.bottom = '0';
-        iframe.style.width = '0';
-        iframe.style.height = '0';
-        iframe.style.border = '0';
-        document.body.appendChild(iframe);
-        
-        const doc = iframe.contentWindow?.document;
-        if (!doc) return;
-        
-        doc.write(`
-          <html>
-            <head>
-              <title>Quotation ${quote.quote_number}</title>
-              <style>
-                body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: #333; margin: 0; padding: 0; }
-                ul { list-style-type: disc !important; margin: 5px 0 5px 20px !important; padding: 0 !important; }
-                ol { list-style-type: decimal !important; margin: 5px 0 5px 20px !important; padding: 0 !important; }
-                li { margin-bottom: 3px !important; display: list-item !important; }
-                p { margin: 5px 0 !important; }
-                @media print {
-                  html, body {
-                    height: auto !important;
-                    overflow: visible !important;
-                  }
-                  body { padding: 0; }
-                  @page { size: A4; margin: 20mm; }
-                  tr, img { page-break-inside: avoid !important; }
-                }
-              </style>
-            </head>
-            <body>${printContent.innerHTML}</body>
-          </html>
-        `);
-        doc.close();
-        
-        setTimeout(() => {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-          document.body.removeChild(iframe);
-        }, 500);
-    }, 100);
+  const handleDownload = async (quote: Quotation, preview: boolean = false) => {
+    if (!token) {
+      toast.error("Please log in again to access quotation PDFs.");
+      return;
+    }
+
+    setDownloadingQuoteId(quote.id);
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/quotations/${quote.id}/pdf${preview ? "?view=true" : ""}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      );
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err.message || "Failed to generate quotation PDF.");
+        return;
+      }
+
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      if (preview) {
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      } else {
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        const safeQuoteNo = (quote.quote_number || "Quotation").replace(/[\/\\:*?"<>|\s]+/g, "-");
+        link.download = `Quotation-${safeQuoteNo}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      }
+    } catch {
+      toast.error("Network error while generating quotation PDF.");
+    } finally {
+      setDownloadingQuoteId(null);
+    }
   };
 
   const handleViewDetails = (quote: any) => {
@@ -759,7 +754,19 @@ function QuotationsContent() {
                       <Button 
                         variant="ghost" 
                         size="icon" 
-                        onClick={() => handleDownload(q)}
+                        disabled={downloadingQuoteId === q.id}
+                        onClick={() => handleDownload(q, true)}
+                        title="Preview Quotation PDF"
+                        className="text-muted-foreground hover:text-foreground hover:bg-accent/10 rounded-2xl w-10 h-10"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                      <Button 
+                        variant="ghost" 
+                        size="icon" 
+                        disabled={downloadingQuoteId === q.id}
+                        onClick={() => handleDownload(q, false)}
+                        title="Download Quotation PDF"
                         className="text-muted-foreground hover:text-foreground hover:bg-accent/10 rounded-2xl w-10 h-10"
                       >
                         <Download className="w-4 h-4" />
@@ -918,8 +925,20 @@ function QuotationsContent() {
 
               <div className="p-6 border-t border-border bg-muted/30 flex justify-end gap-3">
                 <Button variant="ghost" onClick={() => setOpenView(false)} className="text-muted-foreground hover:text-foreground">Close</Button>
-                <Button onClick={() => handleDownload(selectedQuote)} className="bg-emerald-600 hover:bg-emerald-500 font-bold border-0 text-white shadow-lg shadow-emerald-600/20">
-                  <Download className="w-4 h-4 mr-2" /> Download PDF
+                <Button
+                  variant="outline"
+                  disabled={downloadingQuoteId === selectedQuote.id}
+                  onClick={() => handleDownload(selectedQuote, true)}
+                  className="font-bold border-border"
+                >
+                  <Eye className="w-4 h-4 mr-2" /> Preview PDF
+                </Button>
+                <Button
+                  disabled={downloadingQuoteId === selectedQuote.id}
+                  onClick={() => handleDownload(selectedQuote, false)}
+                  className="bg-emerald-600 hover:bg-emerald-500 font-bold border-0 text-white shadow-lg shadow-emerald-600/20"
+                >
+                  <Download className="w-4 h-4 mr-2" /> {downloadingQuoteId === selectedQuote.id ? "Generating..." : "Download PDF"}
                 </Button>
               </div>
             </div>

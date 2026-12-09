@@ -142,9 +142,19 @@ export function getDefaultTemplatesCatalog(): DefaultEmailTemplateSeed[] {
         '<p style="margin:0 0 4px 0;font-size:14px;color:#475569;">Quotation Ref: <strong>#{{quotation_number}}</strong></p>' +
         '<p style="margin:0;font-size:16px;color:#0f172a;font-weight:bold;">Total Amount: {{amount}}</p>' +
         '</td></tr></table>' +
-        '<p style="margin:0 0 12px 0;">Please find the official proposal PDF attached for your review.</p>',
-      button_text: 'Review & Accept Proposal',
-      button_url: '{{acceptance_link}}',
+        '<p style="margin:0 0 16px 0;">Please find the official proposal PDF attached for your review. Use the secure links below to review or accept this proposal online:</p>' +
+        '<table role="presentation" border="0" cellspacing="0" cellpadding="0" style="margin:18px 0 8px 0;">' +
+        '<tr>' +
+        '<td align="center" bgcolor="#2563eb" style="background-color:#2563eb;border-radius:6px;padding:12px 22px;">' +
+        '<a href="{{review_link}}" target="_blank" style="font-family:\'Segoe UI\',Arial,sans-serif;font-size:14px;font-weight:bold;color:#ffffff;text-decoration:none;display:inline-block;">Review Proposal</a>' +
+        '</td>' +
+        '<td width="12" style="width:12px;">&nbsp;</td>' +
+        '<td align="center" bgcolor="#059669" style="background-color:#059669;border-radius:6px;padding:12px 22px;">' +
+        '<a href="{{accept_link}}" target="_blank" style="font-family:\'Segoe UI\',Arial,sans-serif;font-size:14px;font-weight:bold;color:#ffffff;text-decoration:none;display:inline-block;">Accept Proposal</a>' +
+        '</td>' +
+        '</tr></table>',
+      button_text: '',
+      button_url: '',
       footer_text: defaultFooter,
       contact_info: defaultContact,
       bg_color: '#f1f5f9',
@@ -156,6 +166,8 @@ export function getDefaultTemplatesCatalog(): DefaultEmailTemplateSeed[] {
         '{{client_name}}',
         '{{quotation_number}}',
         '{{amount}}',
+        '{{review_link}}',
+        '{{accept_link}}',
         '{{acceptance_link}}',
         '{{company_name}}',
       ]),
@@ -678,17 +690,25 @@ export class TemplateEngineService {
       this.logger.warn(`Failed to query database for template ${normalizedCode}: ${error?.message}`);
     }
 
-    if (!template) {
+    if (!template || (normalizedCode === 'QUOTATION_PROPOSAL' && template.is_default_customized === false)) {
       template = this.getDefaultFallbackTemplate(normalizedCode);
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
-    const mergedContext = {
+    const frontendUrl = (
+      process.env.FRONTEND_URL || 'https://global-safety-solution.vercel.app'
+    ).replace(/\/$/, '');
+    const mergedContext: Record<string, any> = {
       company_name: branding?.company_name || 'Global Safety Solution ERP',
       current_year: new Date().getFullYear(),
       frontend_url: frontendUrl,
       ...context,
     };
+    if (!mergedContext.review_link && mergedContext.acceptance_link) {
+      mergedContext.review_link = mergedContext.acceptance_link;
+    }
+    if (!mergedContext.accept_link && mergedContext.acceptance_link) {
+      mergedContext.accept_link = mergedContext.acceptance_link;
+    }
 
     const renderedSubject = this.replacePlaceholders(template.subject, mergedContext, false);
     const renderedBody = this.replacePlaceholders(template.body_html, mergedContext, true);
@@ -744,8 +764,9 @@ export class TemplateEngineService {
       this.logger.warn(`Preview template query notice: ${e?.message}`);
     }
 
-    if (!template) {
-      template = this.getDefaultFallbackTemplate(this.normalizeTemplateCode(templateIdOrCode));
+    const normalizedKey = this.normalizeTemplateCode(templateIdOrCode);
+    if (!template || (normalizedKey === 'QUOTATION_PROPOSAL' && template.is_default_customized === false)) {
+      template = this.getDefaultFallbackTemplate(normalizedKey);
     }
 
     // Allow unsaved draft fields in customContext.__draftTemplate to preview immediately
@@ -756,7 +777,9 @@ export class TemplateEngineService {
     const cleanContext = { ...(customContext || {}) };
     delete cleanContext.__draftTemplate;
 
-    const frontendUrl = process.env.FRONTEND_URL || 'https://globalsafetysolution.in';
+    const frontendUrl = (
+      process.env.FRONTEND_URL || 'https://global-safety-solution.vercel.app'
+    ).replace(/\/$/, '');
     const sampleContext = {
       client_name: 'Acme Industrial Safety Ltd',
       quotation_number: 'QT-2026-0042',
@@ -776,7 +799,9 @@ export class TemplateEngineService {
       days_remaining: '15',
       certificate_name: 'Fire Safety Certificate - Grade A',
       site_location: 'Plot 42, GIDC Industrial Estate, Vadodara',
-      acceptance_link: `${frontendUrl}/verify/proposal/demo`,
+      review_link: `${frontendUrl}/verify/proposal/demo?action=review&token=demo`,
+      accept_link: `${frontendUrl}/verify/proposal/demo?action=accept&token=demo`,
+      acceptance_link: `${frontendUrl}/verify/proposal/demo?action=review&token=demo`,
       setup_password_link: `${frontendUrl}/verify/setup-password?token=demo`,
       custom_message: 'This is a sample message preview.',
       company_name: branding?.company_name || 'Global Safety Solution ERP',

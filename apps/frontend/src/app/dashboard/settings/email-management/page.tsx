@@ -1094,6 +1094,8 @@ export default function EmailManagementPage() {
                       "{{amount}}",
                       "{{expiry_date}}",
                       "{{due_date}}",
+                      "{{review_link}}",
+                      "{{accept_link}}",
                       "{{acceptance_link}}",
                       "{{setup_password_link}}",
                       "{{company_name}}",
