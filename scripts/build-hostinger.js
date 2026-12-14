@@ -70,6 +70,21 @@ if (fs.existsSync(srcPrisma)) {
   console.log('Copied prisma schema folder to root-level dist/');
 }
 
+// 5.0.1 Copy Prisma query engine binaries next to dist/main.js for bundled deployments
+const prismaClientDirs = [
+  path.join(__dirname, '../node_modules/.prisma/client'),
+  path.join(__dirname, '../apps/backend/node_modules/.prisma/client'),
+];
+for (const dir of prismaClientDirs) {
+  if (!fs.existsSync(dir)) continue;
+  for (const file of fs.readdirSync(dir)) {
+    if (file.startsWith('libquery_engine-') || file.endsWith('.so.node')) {
+      fs.copyFileSync(path.join(dir, file), path.join(rootDist, file));
+      console.log(`Copied Prisma engine ${file} to root-level dist/`);
+    }
+  }
+}
+
 // 5.1 Copy src/assets (gss-logo.png) to root-level dist/assets/
 const srcAssets = path.join(__dirname, '../apps/backend/src/assets');
 const destAssets = path.join(__dirname, '../dist/assets');
