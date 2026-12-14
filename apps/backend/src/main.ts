@@ -15,6 +15,22 @@ if (process.env.DATABASE_URL) {
   }
   console.log(`[DB] DATABASE_URL length=${process.env.DATABASE_URL.length}, starts=${process.env.DATABASE_URL.substring(0, 10)}, ends=${process.env.DATABASE_URL.substring(process.env.DATABASE_URL.length - 10)}`);
 }
+
+// Point Prisma to the bundled query engine binary next to dist/main.js if present
+if (!process.env.PRISMA_QUERY_ENGINE_LIBRARY) {
+  const fs = require('fs');
+  const path = require('path');
+  for (const candidate of [
+    'libquery_engine-debian-openssl-1.1.x.so.node',
+    'libquery_engine-debian-openssl-3.0.x.so.node',
+  ]) {
+    const fullPath = path.join(__dirname, candidate);
+    if (fs.existsSync(fullPath)) {
+      process.env.PRISMA_QUERY_ENGINE_LIBRARY = fullPath;
+      break;
+    }
+  }
+}
 import { NestFactory, HttpAdapterHost } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { gzip } from 'zlib';
