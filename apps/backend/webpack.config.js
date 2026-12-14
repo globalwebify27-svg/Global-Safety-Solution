@@ -31,6 +31,26 @@ class CopyPdfkitDataPlugin {
   }
 }
 
+class CopyPrismaEnginePlugin {
+  apply(compiler) {
+    compiler.hooks.afterEmit.tap('CopyPrismaEnginePlugin', (compilation) => {
+      const outputPath = compilation.outputOptions?.path || path.join(__dirname, 'dist');
+      const candidateDirs = [
+        path.resolve(__dirname, '../../node_modules/.prisma/client'),
+        path.resolve(__dirname, 'node_modules/.prisma/client'),
+      ];
+      for (const dir of candidateDirs) {
+        if (!fs.existsSync(dir)) continue;
+        for (const file of fs.readdirSync(dir)) {
+          if (file.startsWith('libquery_engine-') || file.endsWith('.so.node')) {
+            fs.copyFileSync(path.join(dir, file), path.join(outputPath, file));
+          }
+        }
+      }
+    });
+  }
+}
+
 module.exports = function (options) {
   return {
     ...options,
@@ -63,6 +83,7 @@ module.exports = function (options) {
     plugins: [
       ...(options.plugins || []),
       new CopyPdfkitDataPlugin(),
+      new CopyPrismaEnginePlugin(),
     ],
     resolve: {
       ...options.resolve,

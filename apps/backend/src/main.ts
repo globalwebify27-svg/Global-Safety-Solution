@@ -16,19 +16,39 @@ if (process.env.DATABASE_URL) {
   console.log(`[DB] DATABASE_URL length=${process.env.DATABASE_URL.length}, starts=${process.env.DATABASE_URL.substring(0, 10)}, ends=${process.env.DATABASE_URL.substring(process.env.DATABASE_URL.length - 10)}`);
 }
 
-// Point Prisma to the bundled query engine binary next to dist/main.js if present
+// Point Prisma to the bundled query engine binary if present
 if (!process.env.PRISMA_QUERY_ENGINE_LIBRARY) {
   const fs = require('fs');
   const path = require('path');
-  for (const candidate of [
+  const searchDirs = [
+    __dirname,
+    path.resolve(__dirname, '..'),
+    path.resolve(__dirname, 'node_modules/.prisma/client'),
+    path.resolve(__dirname, '../node_modules/.prisma/client'),
+    path.resolve(__dirname, '../../../source/repository/node_modules/.prisma/client'),
+    path.resolve(__dirname, '../../../source/repository/apps/backend/node_modules/.prisma/client'),
+  ];
+  const candidates = [
     'libquery_engine-debian-openssl-1.1.x.so.node',
     'libquery_engine-debian-openssl-3.0.x.so.node',
-  ]) {
-    const fullPath = path.join(__dirname, candidate);
-    if (fs.existsSync(fullPath)) {
-      process.env.PRISMA_QUERY_ENGINE_LIBRARY = fullPath;
-      break;
+  ];
+  let foundEngine: string | null = null;
+  for (const dir of searchDirs) {
+    for (const candidate of candidates) {
+      const fullPath = path.join(dir, candidate);
+      if (fs.existsSync(fullPath)) {
+        foundEngine = fullPath;
+        break;
+      }
     }
+    if (foundEngine) break;
+  }
+  if (foundEngine) {
+    process.env.PRISMA_QUERY_ENGINE_LIBRARY = foundEngine;
+    console.log(`[Prisma] Using query engine: ${foundEngine}`);
+  } else {
+    const distFiles = fs.existsSync(__dirname) ? fs.readdirSync(__dirname).join(',') : 'missing';
+    console.warn(`[Prisma] Engine not found. __dirname=${__dirname}, files=[${distFiles}]`);
   }
 }
 import { NestFactory, HttpAdapterHost } from '@nestjs/core';
