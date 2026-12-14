@@ -14,6 +14,15 @@ import { TemplateEngineService } from '../email-management/template-engine.servi
 import { LocalStorageService } from '../common/services/local-storage.service';
 import { getPersistentUploadsDir } from '../common/utils/storage-utils';
 import { getResolvedState } from '../finance/invoices.service';
+import {
+  QuotationTerms,
+  buildQuotationTermRows,
+  getDefaultQuotationTerms,
+  htmlToPlainLines,
+  parseQuotationTermsFromNotes,
+  serializeQuotationTermsToNotes,
+  stripQuotationTermsMarker,
+} from './quotation-terms.util';
 
 @Injectable()
 export class QuotationsService {
@@ -53,7 +62,7 @@ export class QuotationsService {
       }
     }
 
-    return this.prisma.quotation.findMany({
+    const rows = await this.prisma.quotation.findMany({
       where: clientId ? {
         OR: [
           { client_id: clientId },
@@ -68,10 +77,76 @@ export class QuotationsService {
       },
       orderBy: { created_at: 'desc' },
     });
+
+    return rows.map((q: any) => this.attachParsedTerms(q));
+  }
+
+  private attachParsedTerms<T extends { notes?: string | null }>(quotation: T | null): T | null {
+    if (!quotation) return quotation;
+    return {
+      ...quotation,
+      terms_conditions: parseQuotationTermsFromNotes(quotation.notes),
+    };
+  }
+
+  private async getOrganizationProfile(): Promise<{
+    companyName: string;
+    address: string;
+    gstNumber: string;
+    website: string;
+    phone: string;
+    email: string;
+    updatedAtMs: number;
+  }> {
+    const keys = [
+      'company_name',
+      'address',
+      'gst_number',
+      'website',
+      'company_phone',
+      'company_email',
+      'phone',
+      'email',
+    ];
+
+    const rows = this.prisma.systemSetting?.findMany
+      ? await this.prisma.systemSetting
+          .findMany({ where: { key: { in: keys } } })
+          .catch(() => [])
+      : [];
+
+    const map: Record<string, string> = {};
+    let maxUpdatedMs = 0;
+    for (const r of rows || []) {
+      map[String(r.key)] = String(r.value || '').trim();
+      if (r.updated_at) {
+        const ms = new Date(r.updated_at).getTime();
+        if (!isNaN(ms) && ms > maxUpdatedMs) maxUpdatedMs = ms;
+      }
+    }
+
+    const branding = this.prisma.emailBranding?.findFirst
+      ? await this.prisma.emailBranding.findFirst({ orderBy: { created_at: 'desc' } }).catch(() => null)
+      : null;
+
+    if (branding?.updated_at) {
+      const bMs = new Date(branding.updated_at).getTime();
+      if (!isNaN(bMs) && bMs > maxUpdatedMs) maxUpdatedMs = bMs;
+    }
+
+    return {
+      companyName: map['company_name'] || branding?.company_name || 'Global Safety Solution',
+      address: map['address'] || branding?.address || '',
+      gstNumber: map['gst_number'] || '',
+      website: map['website'] || branding?.website || '',
+      phone: map['company_phone'] || map['phone'] || branding?.phone || '',
+      email: map['company_email'] || map['email'] || '',
+      updatedAtMs: maxUpdatedMs,
+    };
   }
 
   async create(data: any) {
-    const { items, apply_gst, ...quoteData } = data;
+    const { items, apply_gst, terms_conditions, ...quoteData } = data;
 
     // Clean up empty strings for IDs to prevent Prisma UUID validation errors
     if (quoteData.lead_id === '') quoteData.lead_id = null;
@@ -139,6 +214,15 @@ export class QuotationsService {
     const igst = 0; // Interstate would be 18% IGST
     const taxAmount = cgst + sgst + igst;
     const totalAmount = taxableValue + taxAmount;
+
+    if (terms_conditions && typeof terms_conditions === 'object') {
+      const org = await this.getOrganizationProfile();
+      quoteData.notes = serializeQuotationTermsToNotes(
+        terms_conditions as Partial<QuotationTerms>,
+        org.gstNumber,
+        activeGst,
+      );
+    }
 
     // Auto-populate Authorized Representative if not provided
     if (!quoteData.authorized_rep_name) {
@@ -226,7 +310,7 @@ export class QuotationsService {
       console.warn('[QuoteCreate] Failed to send admin notification:', err?.message);
     }
 
-    return quotation;
+    return this.attachParsedTerms(quotation);
   }
 
   async quickQuote(leadId: string) {
@@ -247,15 +331,19 @@ export class QuotationsService {
         }
       ],
       apply_gst: false,
-      notes: "Auto-generated quick quote based on lead expectations."
+      terms_conditions: {
+        ...getDefaultQuotationTerms(false),
+        additional_notes: 'Auto-generated quick quote based on lead expectations.',
+      },
     });
   }
 
   async findOne(id: string) {
-    return this.prisma.quotation.findUnique({
+    const quotation = await this.prisma.quotation.findUnique({
       where: { id },
       include: { items: { orderBy: { sort_order: 'asc' } }, lead: true, client: true },
     });
+    return this.attachParsedTerms(quotation);
   }
 
   async updateStatus(id: string, status: string) {
@@ -303,7 +391,7 @@ export class QuotationsService {
       throw new BadRequestException('Accepted quotations are locked and cannot be modified.');
     }
 
-    const { items, apply_gst, ...quoteData } = data;
+    const { items, apply_gst, terms_conditions, ...quoteData } = data;
 
     // Preserve SENT status if editing a SENT quotation
     if (!quoteData.status && current.status === 'SENT') {
@@ -350,6 +438,15 @@ export class QuotationsService {
     const taxAmount = cgst + sgst + igst;
     const totalAmount = taxableValue + taxAmount;
 
+    if (terms_conditions && typeof terms_conditions === 'object') {
+      const org = await this.getOrganizationProfile();
+      quoteData.notes = serializeQuotationTermsToNotes(
+        terms_conditions as Partial<QuotationTerms>,
+        org.gstNumber,
+        activeGst,
+      );
+    }
+
     const updatedQuotation = await this.prisma.$transaction(async (tx: any) => {
       // Delete existing line items
       await tx.quoteItem.deleteMany({
@@ -393,7 +490,7 @@ export class QuotationsService {
       // Non-fatal cache cleanup
     }
 
-    return updatedQuotation;
+    return this.attachParsedTerms(updatedQuotation);
   }
 
   async remove(id: string) {
@@ -545,7 +642,9 @@ export class QuotationsService {
               client_id: clientId,
               quotation_id: id,
               name: `Project: ${quotation.quote_number}`,
-              description: quotation.notes && quotation.notes.trim() ? quotation.notes.trim() : `Automatically created from Quotation ${quotation.quote_number}`,
+              description: stripQuotationTermsMarker(quotation.notes)
+                ? htmlToPlainLines(quotation.notes).join('\n')
+                : `Automatically created from Quotation ${quotation.quote_number}`,
               contract_value: quotation.total_amount,
               stage: 'PROJECT_CREATED',
               status: 'PENDING',
@@ -947,7 +1046,15 @@ export class QuotationsService {
     return payload;
   }
 
-  private sanitizePublicQuotation(quotation: any) {
+  private sanitizePublicQuotation(
+    quotation: any,
+    org?: {
+      companyName: string;
+      address: string;
+      gstNumber: string;
+      website: string;
+    },
+  ) {
     return {
       id: quotation.id,
       quote_number: quotation.quote_number,
@@ -962,6 +1069,15 @@ export class QuotationsService {
       igst: Number(quotation.igst || 0),
       total_amount: Number(quotation.total_amount || 0),
       notes: quotation.notes || null,
+      terms_conditions: parseQuotationTermsFromNotes(quotation.notes),
+      organization: org
+        ? {
+            company_name: org.companyName,
+            address: org.address,
+            gst_number: org.gstNumber,
+            website: org.website,
+          }
+        : undefined,
       billing_address:
         quotation.billing_address || quotation.client?.billing_address || null,
       authorized_rep_name:
@@ -1007,7 +1123,8 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
-    return this.sanitizePublicQuotation(quotation);
+    const org = await this.getOrganizationProfile();
+    return this.sanitizePublicQuotation(quotation, org);
   }
 
   async acceptProposalWithToken(
@@ -1222,13 +1339,15 @@ export class QuotationsService {
     const filename = this.sanitizePdfFilename(quotation.quote_number);
     const canonicalPath = this.getCanonicalQuotationPdfPath(quotation.id);
     const canonicalUrl = `/quotations/${quotation.id}/pdf`;
+    const org = await this.getOrganizationProfile();
 
-    // 1. Serve cached canonical PDF if present, non-empty, and newer than last quotation update
+    // 1. Serve cached canonical PDF if present, non-empty, and newer than last quotation or organization setting update
     if (!forceRegenerate && fs.existsSync(canonicalPath)) {
       try {
         const stat = fs.statSync(canonicalPath);
-        const updatedMs = quotation.updated_at ? new Date(quotation.updated_at).getTime() : 0;
-        if (stat.isFile() && stat.size > 0 && stat.mtimeMs >= updatedMs) {
+        const quotationUpdatedMs = quotation.updated_at ? new Date(quotation.updated_at).getTime() : 0;
+        const latestRelevantUpdateMs = Math.max(quotationUpdatedMs, org.updatedAtMs || 0);
+        if (stat.isFile() && stat.size > 0 && stat.mtimeMs >= latestRelevantUpdateMs) {
           const buffer = fs.readFileSync(canonicalPath);
           return { buffer, filename };
         }
@@ -1238,7 +1357,7 @@ export class QuotationsService {
     }
 
     // 2. Generate a fresh PDF using PDFKit
-    const buffer = await this.generateQuotationPdfBuffer(quotation);
+    const buffer = await this.generateQuotationPdfBuffer(quotation, org);
 
     // Persist canonically in persistent_uploads/quotations/<id>.pdf (best-effort)
     try {
@@ -1297,9 +1416,21 @@ export class QuotationsService {
     return { buffer, filename };
   }
 
-  async generateQuotationPdfBuffer(quotation: any): Promise<Buffer> {
+  async generateQuotationPdfBuffer(
+    quotation: any,
+    orgProfile?: {
+      companyName: string;
+      address: string;
+      gstNumber: string;
+      website: string;
+      phone: string;
+      email: string;
+      updatedAtMs?: number;
+    },
+  ): Promise<Buffer> {
     const fs = require('fs');
     const path = require('path');
+    const org = orgProfile || (await this.getOrganizationProfile());
     
     // Logo loading
     let logoBuffer: Buffer | null = null;
@@ -1367,27 +1498,55 @@ export class QuotationsService {
 
       // Enterprise Header (Top information)
       doc.fillColor('#000000').fontSize(7.5).font('Helvetica-Bold');
-      doc.text('GSTIN: 20BILPA8494E1ZE', 40, 26, { align: 'right', width: 510 });
-      doc.text('ISO:9001:2015', 40, 36, { align: 'right', width: 510 });
+      let rightHeaderY = 26;
+      if (org.gstNumber) {
+        doc.text(`GSTIN: ${org.gstNumber}`, 40, rightHeaderY, { align: 'right', width: 510 });
+        rightHeaderY += 10;
+      }
+      doc.text('ISO:9001:2015', 40, rightHeaderY, { align: 'right', width: 510 });
 
       // Logo
       if (logoBuffer) {
         doc.image(logoBuffer, 35, 28, { width: 50, height: 50 });
       }
 
-      // Company details
-      doc.fontSize(18).font('Helvetica-Bold').fillColor(primaryColor);
-      doc.text('M/s Global Safety Solution', 95, 34);
-      doc.fontSize(7).font('Helvetica').fillColor('#334155');
-      doc.text('Shop No. 51, 2nd Floor, AC Market, Gel Church Complex, Main Road, Ranchi-834001 (Jharkhand)', 95, 54);
-      doc.text('Phone: 6201186550   Email: id-globalsafety56@gmail.com', 95, 64);
+      // Company details (dynamically sourced from Settings -> Organization)
+      const companyName = org.companyName || 'Global Safety Solution';
+      const headerTextWidth = 315;
+      doc.fontSize(16).font('Helvetica-Bold').fillColor(primaryColor);
+      const companyNameHeight = doc.heightOfString(companyName, { width: headerTextWidth });
+      doc.text(companyName, 95, 32, { width: headerTextWidth });
+
+      let headerCursorY = 32 + companyNameHeight + 3;
+      doc.fontSize(7.5).font('Helvetica').fillColor('#334155');
+      if (org.address) {
+        const cleanAddress = org.address.trim();
+        const addrHeight = doc.heightOfString(cleanAddress, { width: headerTextWidth, lineGap: 1.5 });
+        doc.text(cleanAddress, 95, headerCursorY, { width: headerTextWidth, lineGap: 1.5 });
+        headerCursorY += addrHeight + 3;
+      }
+
+      const contactParts = [
+        org.phone ? `Phone: ${org.phone}` : '',
+        org.email ? `Email: ${org.email}` : '',
+        org.website ? `Website: ${org.website}` : '',
+      ].filter(Boolean);
+      if (contactParts.length > 0) {
+        const contactLine = contactParts.join('   |   ');
+        const contactHeight = doc.heightOfString(contactLine, { width: headerTextWidth });
+        doc.fontSize(7).font('Helvetica').fillColor('#475569');
+        doc.text(contactLine, 95, headerCursorY, { width: headerTextWidth });
+        headerCursorY += contactHeight + 3;
+      }
 
       // Gold accent divider line
-      doc.moveTo(35, 85).lineTo(560, 85).lineWidth(1.5).stroke(goldColor);
+      const dividerY = Math.max(85, headerCursorY + 4);
+      doc.moveTo(35, dividerY).lineTo(560, dividerY).lineWidth(1.5).stroke(goldColor);
 
       // Quotation Title Banner
-      doc.rect(35, 95, 525, 25).fill(primaryColor);
-      doc.fillColor('#ffffff').fontSize(11).font('Helvetica-Bold').text('QUOTATION PROPOSAL', 35, 103, { align: 'center', width: 525 });
+      const bannerY = dividerY + 10;
+      doc.rect(35, bannerY, 525, 25).fill(primaryColor);
+      doc.fillColor('#ffffff').fontSize(11).font('Helvetica-Bold').text('QUOTATION PROPOSAL', 35, bannerY + 8, { align: 'center', width: 525 });
 
       // Metadata Layout (Side-by-side Columns)
       const clientName = quotation.client?.name || quotation.lead?.company_name || 'N/A';
@@ -1396,7 +1555,7 @@ export class QuotationsService {
       const phone = quotation.client?.phone || quotation.lead?.phone || 'N/A';
       const address = quotation.billing_address || quotation.client?.billing_address || 'N/A';
 
-      const metadataY = 135;
+      const metadataY = bannerY + 40;
       
       // Left Column: Quotation Details
       doc.fontSize(9.5).font('Helvetica-Bold').fillColor(primaryColor).text('Quotation Details:', 40, metadataY);
@@ -1540,9 +1699,50 @@ export class QuotationsService {
       currentY = currentSummaryY;
 
       // Special Notes / Terms & Conditions and Signature block
-      const notesHeight = quotation.notes ? doc.heightOfString(quotation.notes, { width: 280 }) + 30 : 0;
+      const parsedTerms = parseQuotationTermsFromNotes(quotation.notes);
+      const termRows = parsedTerms ? buildQuotationTermRows(parsedTerms, org.gstNumber) : [];
+      const extraNotesText = parsedTerms?.additional_notes
+        ? htmlToPlainLines(parsedTerms.additional_notes).join('\n')
+        : '';
+
+      let legacyNotesText = '';
+      if (!parsedTerms && quotation.notes) {
+        const noteLines = htmlToPlainLines(quotation.notes);
+        let noteIdx = 1;
+        legacyNotesText = noteLines
+          .map((line: string) => {
+            const stripped = line.replace(/^(?:•|\d+[\.\)]|\s)+/, '').trim();
+            return stripped ? `${noteIdx++}. ${stripped}` : '';
+          })
+          .filter(Boolean)
+          .join('\n');
+      }
+
+      const labelColWidth = 108;
+      const valueColWidth = 176;
+      let measuredTermsHeight = 0;
+
+      if (parsedTerms) {
+        measuredTermsHeight += 18; // Heading + spacing
+        for (const row of termRows) {
+          doc.font('Helvetica-Bold').fontSize(7.5);
+          const lh = doc.heightOfString(row.label, { width: labelColWidth });
+          doc.font('Helvetica').fontSize(7.5);
+          const vh = doc.heightOfString(row.value, { width: valueColWidth });
+          measuredTermsHeight += Math.max(lh, vh) + 4;
+        }
+        if (extraNotesText) {
+          doc.font('Helvetica').fontSize(7.5);
+          measuredTermsHeight += doc.heightOfString(extraNotesText, { width: 295 }) + 10;
+        }
+        measuredTermsHeight += 24; // Thank you line space
+      } else if (quotation.notes) {
+        doc.font('Helvetica').fontSize(7.5);
+        measuredTermsHeight = doc.heightOfString(legacyNotesText || quotation.notes, { width: 280 }) + 40;
+      }
+
       const sigHeight = 120;
-      const blockSpaceNeeded = Math.max(notesHeight, sigHeight);
+      const blockSpaceNeeded = Math.max(measuredTermsHeight, sigHeight);
 
       if (currentY + blockSpaceNeeded > maxY) {
         doc.addPage();
@@ -1550,69 +1750,80 @@ export class QuotationsService {
       }
 
       const sigY = currentY + 15;
+      let termsEndY = sigY;
 
       // Draw left side: Terms & Conditions and Thank You
-      if (quotation.notes) {
-        // Parse HTML/multiline notes into sequential ordered list text for clean PDF output
-        const cleanNotes = quotation.notes
-          .replace(/<li[^>]*>/gi, '\n• ')
-          .replace(/<\/li>/gi, '')
-          .replace(/<p[^>]*>/gi, '\n')
-          .replace(/<\/p>/gi, '')
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&nbsp;/g, ' ')
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>');
+      if (parsedTerms) {
+        doc.font('Helvetica-Bold').fontSize(9.5).fillColor(primaryColor).text('Terms & Conditions', 40, sigY);
+        doc.moveTo(40, sigY + 12).lineTo(135, sigY + 12).lineWidth(0.75).stroke(primaryColor);
 
-        const noteLines = cleanNotes
-          .split('\n')
-          .map((l: string) => l.trim())
-          .filter(Boolean);
+        let rowY = sigY + 18;
+        for (const row of termRows) {
+          doc.rect(42, rowY + 2.5, 3, 3).fill(primaryColor);
+          doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#1e293b');
+          doc.text(row.label, 50, rowY, { width: labelColWidth });
+          const lh = doc.heightOfString(row.label, { width: labelColWidth });
 
-        let noteIdx = 1;
-        const formattedNotesText = noteLines
-          .map((line: string) => {
-            const stripped = line.replace(/^(?:•|\d+[\.\)]|\s)+/, '').trim();
-            return stripped ? `${noteIdx++}. ${stripped}` : '';
-          })
-          .filter(Boolean)
-          .join('\n');
+          doc.text(':', 160, rowY, { width: 8 });
 
+          doc.font('Helvetica').fontSize(7.5).fillColor('#334155');
+          doc.text(row.value, 169, rowY, { width: valueColWidth });
+          const vh = doc.heightOfString(row.value, { width: valueColWidth });
+
+          rowY += Math.max(lh, vh) + 4;
+        }
+
+        if (extraNotesText) {
+          doc.font('Helvetica').fontSize(7.5).fillColor('#475569').text(extraNotesText, 40, rowY + 4, { width: 300 });
+          rowY += doc.heightOfString(extraNotesText, { width: 300 }) + 8;
+        }
+
+        termsEndY = rowY;
+      } else if (quotation.notes) {
         doc.font('Helvetica-Bold').fontSize(9).fillColor(primaryColor).text('Terms & Special Notes:', 40, sigY);
-        doc.font('Helvetica').fontSize(7.5).fillColor('#334155').text(formattedNotesText || quotation.notes, 40, sigY + 15, { width: 280 });
+        const bodyText = legacyNotesText || quotation.notes;
+        doc.font('Helvetica').fontSize(7.5).fillColor('#334155').text(bodyText, 40, sigY + 15, { width: 280 });
+        termsEndY = sigY + 15 + doc.heightOfString(bodyText, { width: 280 });
       }
-      
-      const thankYouY = Math.max(sigY + notesHeight - 10, sigY + 85);
+
+      const thankYouY = Math.max(termsEndY + 8, sigY + 95);
       doc.font('Helvetica-Oblique').fontSize(9.5).fillColor(goldColor).text('Thank you for your business!', 40, thankYouY);
 
       // Draw right side: Signatures & Stamp
       const repName = quotation.authorized_rep_name || 'Er. Rahul Sharma';
       const repDesg = quotation.authorized_rep_designation || 'Competent Person (Chief Inspector)';
-      
-      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(primaryColor).text('For M/s Global Safety Solution:', 360, sigY);
-      
+      const signOffCompany = companyName.toLowerCase().startsWith('m/s') ? companyName : `M/s ${companyName}`;
+
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(primaryColor).text(`For ${signOffCompany}:`, 360, sigY);
+
       if (stampSigBuffer) {
         doc.image(stampSigBuffer, 360, sigY + 15, { width: 140, height: 60 });
       }
 
       doc.font('Helvetica-Bold').fillColor(goldColor).fontSize(8.5).text(repName, 360, sigY + 80, { width: 190 });
       doc.font('Helvetica').fontSize(7.5).fillColor('#64748b').text(repDesg, 360, sigY + 90, { width: 190 });
-      doc.text('Global Safety Solution', 360, sigY + 100, { width: 190 });
+      doc.text(companyName, 360, sigY + 100, { width: 190 });
 
       // Add page numbers and borders dynamically to all pages
       const range = doc.bufferedPageRange();
+      const footerParts = [
+        companyName,
+        org.phone ? `Phone: ${org.phone}` : '',
+        org.email ? `Email: ${org.email}` : '',
+        org.website || '',
+      ].filter(Boolean);
+      const footerSuffix = footerParts.join('   |   ');
+
       for (let i = 0; i < range.count; i++) {
         doc.switchToPage(i);
-        
+
         // Outer border
         doc.rect(20, 20, 555, 802).lineWidth(0.5).stroke(primaryColor);
-        
+
         // Footer text
         doc.fillColor('#64748b').fontSize(7.5).font('Helvetica');
         doc.text(
-          `Page ${i + 1} of ${range.count}   |   Global Safety Solution   |   Phone: 6201186550   Email: id-globalsafety56@gmail.com`,
+          `Page ${i + 1} of ${range.count}${footerSuffix ? `   |   ${footerSuffix}` : ''}`,
           40,
           808,
           { align: 'center', width: 515 }

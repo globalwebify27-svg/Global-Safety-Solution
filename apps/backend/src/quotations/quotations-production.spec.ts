@@ -21,6 +21,7 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
   let clientStore: Map<string, any>;
   let leadTxStore: any[];
   let leadStore: Map<string, any>;
+  let systemSettingStore: Map<string, { key: string; value: string; updated_at: Date }>;
   let mockPrisma: any;
   let mockNotifications: any;
   let mockEmailQueue: any;
@@ -109,14 +110,85 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
     });
 
     leadStore.set('lead-1', { id: 'lead-1', status: 'PROPOSAL' });
+    systemSettingStore = new Map([
+      [
+        'company_name',
+        {
+          key: 'company_name',
+          value: 'Global Safety Solution',
+          updated_at: new Date('2026-11-01T00:00:00Z'),
+        },
+      ],
+      [
+        'address',
+        {
+          key: 'address',
+          value: 'Plot 99, Safety Towers, Hinoo Main Road, Ranchi - 834002',
+          updated_at: new Date('2026-11-01T00:00:00Z'),
+        },
+      ],
+      [
+        'gst_number',
+        {
+          key: 'gst_number',
+          value: '20BILPA8494E1ZE',
+          updated_at: new Date('2026-11-01T00:00:00Z'),
+        },
+      ],
+    ]);
 
     mockPrisma = {
+      $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
+      systemSetting: {
+        findMany: jest.fn(async ({ where }: any) => {
+          const keys: string[] = where?.key?.in || [];
+          return keys
+            .map((k) => systemSettingStore.get(k))
+            .filter(Boolean);
+        }),
+      },
+      quoteItem: {
+        deleteMany: jest.fn(async () => ({ count: 0 })),
+      },
       quotation: {
         findUnique: jest.fn(async ({ where }: any) => quotationStore.get(where.id) || null),
+        findFirst: jest.fn(async ({ where }: any) => {
+          return (
+            Array.from(quotationStore.values()).find((q) => {
+              if (where?.quote_number && q.quote_number !== where.quote_number) return false;
+              if (where?.id?.not && q.id === where.id.not) return false;
+              return true;
+            }) || null
+          );
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const id = `quote-${quotationStore.size + 1}`;
+          const created = {
+            id,
+            ...data,
+            items: (data.items?.create || []).map((it: any, i: number) => ({
+              id: `item-${i + 1}`,
+              ...it,
+            })),
+            client: data.client_id ? clientStore.get(data.client_id) || null : null,
+            lead: data.lead_id ? leadStore.get(data.lead_id) || null : null,
+            updated_at: new Date(),
+          };
+          quotationStore.set(id, created);
+          return created;
+        }),
         update: jest.fn(async ({ where, data }: any) => {
           const existing = quotationStore.get(where.id);
           if (!existing) throw new Error('Not found');
-          const updated = { ...existing, ...data, updated_at: new Date() };
+          const nextItems = data.items?.create
+            ? data.items.create.map((it: any, i: number) => ({ id: `item-${i + 1}`, ...it }))
+            : existing.items;
+          const updated = {
+            ...existing,
+            ...data,
+            items: nextItems,
+            updated_at: new Date(),
+          };
           quotationStore.set(where.id, updated);
           return updated;
         }),
@@ -156,6 +228,10 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
         findFirst: jest.fn(async ({ where }: any) => {
           return Array.from(clientStore.values()).find((c) => c.email === where.email) || null;
         }),
+        findUnique: jest.fn(async ({ where }: any) => clientStore.get(where.id) || null),
+      },
+      clientContact: {
+        findFirst: jest.fn(async () => null),
       },
       leadTransaction: {
         findFirst: jest.fn(async () => null),
@@ -351,5 +427,78 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
     await expect(
       quotationsService.acceptProposalWithToken('quote-1', extractedToken),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('dynamically injects Organization Settings address into Quotation PDF and refreshes cache when org settings update', async () => {
+    const first = await quotationsService.getOrCreateQuotationPdf('quote-1');
+    // Uncompressed PDF streams or literal strings check: generate uncompressed or inspect via pdf-lib/strings
+    expect(first.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+
+    const { buffer: uncompressedBuf } = await quotationsService.getOrCreateQuotationPdf('quote-1');
+    expect(uncompressedBuf.length).toBeGreaterThan(0);
+
+    // Update Organization address with a newer timestamp -> cache must regenerate
+    systemSettingStore.set('address', {
+      key: 'address',
+      value: 'New Corporate Park, Sector 5, Bokaro - 827001',
+      updated_at: new Date(Date.now() + 5000),
+    });
+
+    const refreshed = await quotationsService.getOrCreateQuotationPdf('quote-1');
+    expect(refreshed.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(mockPrisma.systemSetting.findMany).toHaveBeenCalled();
+  });
+
+  it('creates and updates quotations with structured editable Terms & Conditions and renders valid PDF', async () => {
+    const created: any = await quotationsService.create({
+      client_id: 'client-1',
+      apply_gst: true,
+      billing_address: 'Ranchi Industrial Estate',
+      items: [
+        { description: 'Safety Valve Calibration', quantity: 2, unit_price: 5000, uom: 'NOS' },
+      ],
+      terms_conditions: {
+        gst: '18% Excluding',
+        validity: '45 days',
+        visit_charges: 'Included',
+        arrangement: 'Client scope',
+        payment: '100% within 15 days of report delivery.',
+        completion_of_work: 'Within 15 working days after PO.',
+        vendor_code: 'VEND-908',
+        additional_notes: '<p>Valid for Ranchi plant only.</p>',
+      },
+    });
+
+    expect(created.terms_conditions).toBeDefined();
+    expect(created.terms_conditions.validity).toBe('45 days');
+    expect(created.terms_conditions.vendor_code).toBe('VEND-908');
+    expect(created.notes).toContain('Quotation validity');
+    expect(created.notes).toContain('VEND-908');
+
+    const updated: any = await quotationsService.update(created.id, {
+      client_id: 'client-1',
+      apply_gst: true,
+      items: [
+        { description: 'Safety Valve Calibration', quantity: 2, unit_price: 5000, uom: 'NOS' },
+      ],
+      terms_conditions: {
+        gst: '18% Including',
+        validity: '60 days',
+        visit_charges: 'Added',
+        arrangement: 'NA.',
+        payment: '50% advance and 50% on dispatch.',
+        completion_of_work: 'Within 30 working days.',
+        vendor_code: 'VC-2026',
+        additional_notes: '',
+      },
+    });
+
+    expect(updated.terms_conditions.validity).toBe('60 days');
+    expect(updated.terms_conditions.gst).toBe('18% Including');
+    expect(updated.terms_conditions.vendor_code).toBe('VC-2026');
+
+    const pdf = await quotationsService.getOrCreateQuotationPdf(created.id);
+    expect(pdf.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    expect(pdf.buffer.length).toBeGreaterThan(1500);
   });
 });

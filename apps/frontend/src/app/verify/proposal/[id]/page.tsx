@@ -17,6 +17,11 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  QuotationTerms,
+  buildQuotationTermRows,
+  parseQuotationTermsFromNotes,
+} from "@/lib/quotation-terms";
 
 interface ProposalItem {
   id: string;
@@ -41,6 +46,13 @@ interface PublicProposal {
   igst: number;
   total_amount: number;
   notes?: string | null;
+  terms_conditions?: QuotationTerms | null;
+  organization?: {
+    company_name?: string;
+    address?: string;
+    gst_number?: string;
+    website?: string;
+  };
   billing_address?: string | null;
   authorized_rep_name?: string | null;
   authorized_rep_designation?: string | null;
@@ -147,11 +159,17 @@ function ProposalVerificationContent() {
       <div className="w-full max-w-4xl space-y-6">
         <div className="text-center space-y-1">
           <p className="text-xs font-black uppercase tracking-widest text-emerald-400">
-            Global Safety Solution • Proposal Portal
+            {proposal?.organization?.company_name || "Global Safety Solution"} • Proposal Portal
           </p>
           <h1 className="text-2xl sm:text-3xl font-black text-white">
             Quotation Proposal Review &amp; Authorization
           </h1>
+          {proposal?.organization?.address && (
+            <p className="text-xs text-slate-400 max-w-2xl mx-auto">
+              {proposal.organization.address}
+              {proposal.organization.gst_number ? ` • GSTIN: ${proposal.organization.gst_number}` : ""}
+            </p>
+          )}
         </div>
 
         <div className="bg-slate-900/80 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl">
@@ -357,16 +375,46 @@ function ProposalVerificationContent() {
                   </table>
                 </div>
 
-                {proposal.notes && (
-                  <div className="bg-slate-950/40 border border-slate-800 rounded-2xl p-4 space-y-2">
+                {(proposal.terms_conditions || proposal.notes) && (
+                  <div className="bg-slate-950/40 border border-slate-800 rounded-2xl p-4 space-y-3">
                     <p className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-2">
                       <FileText className="w-4 h-4 text-emerald-400" />
-                      Terms &amp; Special Notes
+                      Terms &amp; Conditions
                     </p>
-                    <div
-                      className="text-xs text-slate-300 prose prose-invert max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4"
-                      dangerouslySetInnerHTML={{ __html: proposal.notes }}
-                    />
+                    {(() => {
+                      const parsed =
+                        proposal.terms_conditions || parseQuotationTermsFromNotes(proposal.notes);
+                      if (parsed) {
+                        const rows = buildQuotationTermRows(
+                          parsed,
+                          proposal.organization?.gst_number,
+                        );
+                        return (
+                          <div className="space-y-3">
+                            <div className="space-y-1.5">
+                              {rows.map((r) => (
+                                <div key={r.label} className="grid grid-cols-1 sm:grid-cols-12 gap-1 text-xs">
+                                  <span className="sm:col-span-4 font-semibold text-slate-200">{r.label}:</span>
+                                  <span className="sm:col-span-8 text-slate-300">{r.value}</span>
+                                </div>
+                              ))}
+                            </div>
+                            {parsed.additional_notes && (
+                              <div
+                                className="text-xs text-slate-300 prose prose-invert max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 pt-2 border-t border-slate-800"
+                                dangerouslySetInnerHTML={{ __html: parsed.additional_notes }}
+                              />
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          className="text-xs text-slate-300 prose prose-invert max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4"
+                          dangerouslySetInnerHTML={{ __html: proposal.notes || "" }}
+                        />
+                      );
+                    })()}
                   </div>
                 )}
 

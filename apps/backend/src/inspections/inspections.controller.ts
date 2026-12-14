@@ -123,13 +123,18 @@ export class InspectionsController {
     @Req() req: any,
     @Res() res: any,
   ) {
-    const buffer = await this.inspectionsService.generateCertificate(id);
-    res.set({
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename=safety-certificate-${id.substring(0, 8)}.pdf`,
-      'Content-Length': buffer.length,
-    });
-    res.end(buffer);
+    try {
+      const buffer = await this.inspectionsService.generateCertificate(id);
+      res.set({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename=safety-certificate-${id.substring(0, 8)}.pdf`,
+        'Content-Length': buffer.length,
+      });
+      res.end(buffer);
+    } catch (err: any) {
+      console.error('[PDF Error] inspections/:id/certificate failed:', err?.message);
+      res.status(err?.status || 500).json({ error: err?.message || 'PDF generation failed' });
+    }
   }
 
   @Get(':id/certificates/download-all')

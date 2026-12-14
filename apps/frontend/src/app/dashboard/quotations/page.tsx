@@ -38,6 +38,12 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { toast } from "sonner";
 import dynamic from "next/dynamic";
 import { numberToWords } from "@/lib/numberToWords";
+import {
+  QuotationTerms,
+  buildQuotationTermRows,
+  getDefaultQuotationTerms,
+  parseQuotationTermsFromNotes,
+} from "@/lib/quotation-terms";
 
 const RichTextEditor = dynamic(() => import("@/components/RichTextEditor"), { ssr: false });
 
@@ -81,8 +87,14 @@ function QuotationsContent() {
 
   const [editMode, setEditMode] = useState(false);
   const [editQuoteId, setEditQuoteId] = useState<string | null>(null);
+  const [orgSettings, setOrgSettings] = useState<{
+    company_name?: string;
+    address?: string;
+    gst_number?: string;
+    website?: string;
+  }>({});
 
-  const [formData, setFormData] = useState({
+  const createInitialFormData = () => ({
     lead_id: "",
     client_id: "",
     notes: "",
@@ -92,8 +104,11 @@ function QuotationsContent() {
     discount_value: 0,
     quote_number: "",
     date: "",
-    items: [{ description: "", quantity: 1, unit_price: 0, uom: "NOS" }] as QuoteItem[]
+    items: [{ description: "", quantity: 1, unit_price: 0, uom: "NOS" }] as QuoteItem[],
+    terms_conditions: getDefaultQuotationTerms(true),
   });
+
+  const [formData, setFormData] = useState(createInitialFormData);
 
   const calculateDiscountAmount = () => {
     const subtotal = calculateTotal();
@@ -122,12 +137,27 @@ function QuotationsContent() {
       }
     }
 
+    const applyGst = Number(quote.tax_amount) > 0;
+    const parsedTerms: QuotationTerms | null =
+      quote.terms_conditions || parseQuotationTermsFromNotes(quote.notes);
+
+    const resolvedTerms: QuotationTerms = parsedTerms
+      ? {
+          ...getDefaultQuotationTerms(applyGst),
+          ...parsedTerms,
+          additional_notes: parsedTerms.additional_notes || "",
+        }
+      : {
+          ...getDefaultQuotationTerms(applyGst),
+          additional_notes: quote.notes || "",
+        };
+
     setFormData({
       lead_id: quote.lead_id || "",
       client_id: quote.client_id || "",
       notes: quote.notes || "",
       billing_address: quote.billing_address || "",
-      apply_gst: Number(quote.tax_amount) > 0,
+      apply_gst: applyGst,
       discount_type: discountType,
       discount_value: discountValue,
       quote_number: quote.quote_number || "",
@@ -137,7 +167,8 @@ function QuotationsContent() {
         quantity: item.quantity,
         unit_price: Number(item.unit_price),
         uom: item.uom
-      }))
+      })),
+      terms_conditions: resolvedTerms,
     });
     setOpen(true);
   };
@@ -158,15 +189,22 @@ function QuotationsContent() {
     if (!token) return;
     setLoading(true);
     try {
-      const [qRes, lRes, cRes] = await Promise.all([
+      const [qRes, lRes, cRes, sRes] = await Promise.all([
         fetch(`${API_BASE_URL}/quotations`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_BASE_URL}/leads`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_BASE_URL}/clients`, { headers: { Authorization: `Bearer ${token}` } })
+        fetch(`${API_BASE_URL}/clients`, { headers: { Authorization: `Bearer ${token}` } }),
+        fetch(`${API_BASE_URL}/settings`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
-      const [qData, lData, cData] = await Promise.all([qRes.json(), lRes.json(), cRes.json()]);
+      const [qData, lData, cData, sData] = await Promise.all([
+        qRes.json(),
+        lRes.json(),
+        cRes.json(),
+        sRes.ok ? sRes.json().catch(() => ({})) : Promise.resolve({}),
+      ]);
       if (Array.isArray(qData)) setQuotations(qData);
       if (Array.isArray(lData)) setLeads(lData);
       if (Array.isArray(cData)) setClients(cData);
+      if (sData && typeof sData === "object") setOrgSettings(sData);
     } catch (e) {
       console.error(e);
     } finally {
@@ -374,7 +412,8 @@ function QuotationsContent() {
     const payload = {
       lead_id: formData.lead_id || undefined,
       client_id: formData.client_id || undefined,
-      notes: formData.notes,
+      notes: formData.terms_conditions?.additional_notes || formData.notes,
+      terms_conditions: formData.terms_conditions,
       billing_address: formData.billing_address,
       apply_gst: formData.apply_gst,
       discount: calculateDiscountAmount(),
@@ -399,7 +438,7 @@ function QuotationsContent() {
       });
       if (res.ok) {
         setOpen(false);
-        setFormData({ lead_id: "", client_id: "", notes: "", billing_address: "", apply_gst: true, discount_type: "flat", discount_value: 0, quote_number: "", date: "", items: [{ description: "", quantity: 1, unit_price: 0, uom: "NOS" }] });
+        setFormData(createInitialFormData());
         setEditMode(false);
         setEditQuoteId(null);
         toast.success(editMode ? "Proposal updated successfully!" : "Quotation generated successfully!");
@@ -443,7 +482,7 @@ function QuotationsContent() {
           <Dialog open={open} onOpenChange={(isOpen) => {
             setOpen(isOpen);
             if (!isOpen) {
-              setFormData({ lead_id: "", client_id: "", notes: "", billing_address: "", apply_gst: true, discount_type: "flat", discount_value: 0, quote_number: "", date: "", items: [{ description: "", quantity: 1, unit_price: 0, uom: "NOS" }] });
+              setFormData(createInitialFormData());
               setEditMode(false);
               setEditQuoteId(null);
             }
@@ -605,14 +644,156 @@ function QuotationsContent() {
                   </div>
                 </div>
   
-                {/* Terms & Notes */}
-                <div className="space-y-2">
-                  <Label className="text-foreground/80">Terms & Special Notes</Label>
-                  <RichTextEditor
-                    content={formData.notes}
-                    onChange={(html: string) => setFormData({...formData, notes: html})}
-                    placeholder="Standard validities, milestone payments, etc."
-                  />
+                {/* Structured Terms & Conditions */}
+                <div className="space-y-4 rounded-2xl border border-border bg-muted/20 p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <Label className="text-base font-bold text-foreground">Terms &amp; Conditions</Label>
+                      <p className="text-[11px] text-muted-foreground">
+                        Auto-populated standard terms. Edit any field to customize this quotation.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          terms_conditions: {
+                            ...getDefaultQuotationTerms(formData.apply_gst),
+                            additional_notes: formData.terms_conditions.additional_notes || "",
+                          },
+                        })
+                      }
+                      className="text-xs font-bold text-emerald-600 hover:text-emerald-500 hover:bg-emerald-500/10 h-8 px-3 rounded-lg"
+                    >
+                      Reset Defaults
+                    </Button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">
+                        {orgSettings.gst_number ? `GST (${orgSettings.gst_number})` : "GST"}
+                      </Label>
+                      <Input
+                        value={formData.terms_conditions.gst}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, gst: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. 18% Excluding"
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Quotation Validity</Label>
+                      <Input
+                        value={formData.terms_conditions.validity}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, validity: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. 30 days"
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Visit Charges</Label>
+                      <Input
+                        value={formData.terms_conditions.visit_charges}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, visit_charges: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. Added"
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Arrangement</Label>
+                      <Input
+                        value={formData.terms_conditions.arrangement}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, arrangement: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. NA."
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Completion of Work</Label>
+                      <Input
+                        value={formData.terms_conditions.completion_of_work}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, completion_of_work: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. Within 30 working days after issue of PO/WO."
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Vendor Code</Label>
+                      <Input
+                        value={formData.terms_conditions.vendor_code}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, vendor_code: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. NA"
+                        className="bg-background border-border h-10 text-sm rounded-xl text-foreground"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2 space-y-1.5">
+                      <Label className="text-xs font-bold text-foreground/80">Payment Terms</Label>
+                      <textarea
+                        value={formData.terms_conditions.payment}
+                        onChange={(e) =>
+                          setFormData({
+                            ...formData,
+                            terms_conditions: { ...formData.terms_conditions, payment: e.target.value },
+                          })
+                        }
+                        placeholder="e.g. 50% advance and 50% after share of soft copy and dispatch of hard copy."
+                        className="w-full bg-background border border-border rounded-xl p-3 text-sm focus:ring-2 focus:ring-emerald-500 text-foreground min-h-[64px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-border/60">
+                    <Label className="text-xs font-bold text-foreground/80">Additional / Special Notes (Optional)</Label>
+                    <RichTextEditor
+                      content={formData.terms_conditions.additional_notes || ""}
+                      onChange={(html: string) =>
+                        setFormData({
+                          ...formData,
+                          terms_conditions: { ...formData.terms_conditions, additional_notes: html },
+                        })
+                      }
+                      placeholder="Any extra scope notes, exclusions, or special instructions..."
+                    />
+                  </div>
                 </div>
   
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-border pt-6 w-full">
@@ -623,7 +804,26 @@ function QuotationsContent() {
                         type="checkbox"
                         id="apply_gst"
                         checked={formData.apply_gst}
-                        onChange={(e) => setFormData({ ...formData, apply_gst: e.target.checked })}
+                        onChange={(e) => {
+                          const nextApplyGst = e.target.checked;
+                          const curGstText = (formData.terms_conditions.gst || "").trim();
+                          const isDefaultGstText =
+                            !curGstText ||
+                            curGstText === "18% Excluding" ||
+                            curGstText === "Not Applicable";
+                          setFormData({
+                            ...formData,
+                            apply_gst: nextApplyGst,
+                            terms_conditions: {
+                              ...formData.terms_conditions,
+                              gst: isDefaultGstText
+                                ? nextApplyGst
+                                  ? "18% Excluding"
+                                  : "Not Applicable"
+                                : curGstText,
+                            },
+                          });
+                        }}
                         className="w-4 h-4 text-emerald-600 border-border rounded focus:ring-emerald-500 bg-background accent-emerald-600 cursor-pointer"
                       />
                       <label htmlFor="apply_gst" className="text-xs font-bold uppercase tracking-wider text-muted-foreground cursor-pointer select-none">
@@ -844,8 +1044,13 @@ function QuotationsContent() {
                 <div className="grid grid-cols-2 gap-10">
                   <div className="space-y-2">
                     <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Issuer</p>
-                    <div className="text-sm font-bold text-foreground">Global Safety Solution</div>
-                    <p className="text-xs text-muted-foreground leading-relaxed">Corporate Office, Safety Plaza,<br />Industrial Hub, Maharashtra - 400001</p>
+                    <div className="text-sm font-bold text-foreground">{orgSettings.company_name || "Global Safety Solution"}</div>
+                    {orgSettings.address && (
+                      <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line">{orgSettings.address}</p>
+                    )}
+                    {orgSettings.gst_number && (
+                      <p className="text-[11px] font-mono text-muted-foreground">GSTIN: {orgSettings.gst_number}</p>
+                    )}
                   </div>
                   <div className="space-y-2 text-right">
                     <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Recipient</p>
@@ -914,12 +1119,39 @@ function QuotationsContent() {
                 </div>
 
                 <div className="space-y-2">
-                  <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Terms & Notes</p>
-                  {selectedQuote.notes ? (
-                    <div className="text-xs text-muted-foreground prose prose-xs max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5" dangerouslySetInnerHTML={{ __html: selectedQuote.notes }} />
-                  ) : (
-                    <p className="text-xs text-muted-foreground italic">Standard professional terms apply. This quotation is valid for 30 days from the date of issue.</p>
-                  )}
+                  <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Terms &amp; Conditions</p>
+                  {(() => {
+                    const parsed = selectedQuote.terms_conditions || parseQuotationTermsFromNotes(selectedQuote.notes);
+                    if (parsed) {
+                      const rows = buildQuotationTermRows(parsed, orgSettings.gst_number);
+                      return (
+                        <div className="space-y-3">
+                          <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-2">
+                            {rows.map((r) => (
+                              <div key={r.label} className="grid grid-cols-1 sm:grid-cols-12 gap-1 text-xs">
+                                <span className="sm:col-span-4 font-bold text-foreground">{r.label}:</span>
+                                <span className="sm:col-span-8 text-muted-foreground">{r.value}</span>
+                              </div>
+                            ))}
+                          </div>
+                          {parsed.additional_notes && (
+                            <div
+                              className="text-xs text-muted-foreground prose prose-xs max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5"
+                              dangerouslySetInnerHTML={{ __html: parsed.additional_notes }}
+                            />
+                          )}
+                        </div>
+                      );
+                    }
+                    if (selectedQuote.notes) {
+                      return (
+                        <div className="text-xs text-muted-foreground prose prose-xs max-w-none [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5" dangerouslySetInnerHTML={{ __html: selectedQuote.notes }} />
+                      );
+                    }
+                    return (
+                      <p className="text-xs text-muted-foreground italic">Standard professional terms apply. This quotation is valid for 30 days from the date of issue.</p>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -956,11 +1188,11 @@ function QuotationsContent() {
               <tbody>
                 <tr>
                   <td style={{ verticalAlign: 'top', width: '65%' }}>
-                    <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#0f172a', letterSpacing: '-0.5px', textTransform: 'uppercase' }}>M/s Global Safety Solution</div>
+                    <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#0f172a', letterSpacing: '-0.5px', textTransform: 'uppercase' }}>{orgSettings.company_name || 'Global Safety Solution'}</div>
                     <div style={{ fontSize: '10px', color: '#475569', marginTop: '5px', lineHeight: '1.4' }}>
-                      Shop No. 51, 2nd Floor, AC Market, Gel Church Complex, Main Road, Ranchi-834001 (Jharkhand)<br/>
-                      Phone: +91 6201186550 | Email: id-globalsafety56@gmail.com<br/>
-                      <strong>GSTIN: 20BILPA8494E1ZE</strong> | ISO: 9001:2015
+                      {orgSettings.address && <>{orgSettings.address}<br/></>}
+                      {orgSettings.website && <>Website: {orgSettings.website}<br/></>}
+                      {orgSettings.gst_number && <><strong>GSTIN: {orgSettings.gst_number}</strong> | </>}ISO: 9001:2015
                     </div>
                   </td>
                   <td style={{ verticalAlign: 'top', textAlign: 'right', width: '35%' }}>

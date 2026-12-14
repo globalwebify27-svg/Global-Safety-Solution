@@ -60,6 +60,60 @@ export default function DueCertificatesPage() {
     return `${API_BASE_URL}${cleanUrl}`;
   };
 
+  const handleViewOrDownloadDue = async (fileUrl: string, name: string, download: boolean) => {
+    const resolvedUrl = resolveFileUrl(fileUrl);
+    try {
+      if (resolvedUrl.startsWith("data:")) {
+        const res = await fetch(resolvedUrl);
+        const blob = await res.blob();
+        const blobUrl = window.URL.createObjectURL(blob);
+        if (download) {
+          const link = document.createElement("a");
+          link.href = blobUrl;
+          link.download = name.endsWith(".pdf") ? name : `${name}.pdf`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10_000);
+        } else {
+          window.open(blobUrl, "_blank", "noopener,noreferrer");
+          setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000);
+        }
+        return;
+      }
+
+      const separator = resolvedUrl.includes("?") ? "&" : "?";
+      const fetchUrl = !download && fileUrl.includes("/pdf") ? `${resolvedUrl}${separator}view=true` : resolvedUrl;
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const res = await fetch(fetchUrl, { headers });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.message || err?.error || "Failed to load document");
+      }
+      const blob = await res.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      if (download) {
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = name.endsWith(".pdf") ? name : `${name}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10_000);
+      } else {
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000);
+      }
+    } catch (err: any) {
+      if (fileUrl.includes("/pdf")) {
+        toast.error(err?.message || "Failed to open PDF document.");
+        return;
+      }
+      window.open(resolvedUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
   const [loading, setLoading] = useState(true);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [stats, setStats] = useState<Stats>({
@@ -346,7 +400,7 @@ export default function DueCertificatesPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 hover:text-primary"
-                          onClick={() => window.open(resolveFileUrl(doc.file_url), "_blank")}
+                          onClick={() => handleViewOrDownloadDue(doc.file_url, doc.name, false)}
                         >
                           <Eye className="w-4 h-4" />
                         </Button>
@@ -354,13 +408,7 @@ export default function DueCertificatesPage() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8 hover:text-primary"
-                          onClick={() => {
-                            const link = document.createElement("a");
-                            link.href = resolveFileUrl(doc.file_url);
-                            link.target = "_blank";
-                            link.download = doc.name;
-                            link.click();
-                          }}
+                          onClick={() => handleViewOrDownloadDue(doc.file_url, doc.name, true)}
                         >
                           <Download className="w-4 h-4" />
                         </Button>

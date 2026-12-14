@@ -1,26 +1,37 @@
 const path = require('path');
 const fs = require('fs');
 
-module.exports = function (options) {
-  // Build the pdfkit font data replacements map at config time
-  const pdfkitDataDir = path.resolve(__dirname, '..', '..', 'node_modules', 'pdfkit', 'js', 'data');
-  const fontReplacements = {};
-  if (fs.existsSync(pdfkitDataDir)) {
-    const afmFiles = fs.readdirSync(pdfkitDataDir).filter(f => f.endsWith('.afm'));
-    for (const file of afmFiles) {
-      const content = fs.readFileSync(path.join(pdfkitDataDir, file), 'utf8');
-      fontReplacements[`fs.readFileSync(__dirname + '/data/${file}', 'utf8')`] = JSON.stringify(content);
-    }
-    // ICC color profile (binary file)
-    const iccFile = 'sRGB_IEC61966_2_1.icc';
-    const iccPath = path.join(pdfkitDataDir, iccFile);
-    if (fs.existsSync(iccPath)) {
-      const iccContent = fs.readFileSync(iccPath);
-      fontReplacements['fs.readFileSync(`${__dirname}/data/sRGB_IEC61966_2_1.icc`)'] =
-        `Buffer.from("${iccContent.toString('base64')}", "base64")`;
+function copyDirSync(src, dest) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const destPath = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirSync(srcPath, destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
     }
   }
+}
 
+class CopyPdfkitDataPlugin {
+  apply(compiler) {
+    compiler.hooks.afterEmit.tap('CopyPdfkitDataPlugin', (compilation) => {
+      try {
+        const pdfkitPkgPath = require.resolve('pdfkit/package.json');
+        const pdfkitDataDir = path.join(path.dirname(pdfkitPkgPath), 'js', 'data');
+        const outputPath = compilation.outputOptions?.path || path.join(__dirname, 'dist');
+        const destDataDir = path.join(outputPath, 'data');
+        copyDirSync(pdfkitDataDir, destDataDir);
+      } catch (err) {
+        console.warn('[CopyPdfkitDataPlugin] Could not copy pdfkit font data:', err?.message || err);
+      }
+    });
+  }
+}
+
+module.exports = function (options) {
   return {
     ...options,
     entry: './src/main.ts',
@@ -36,12 +47,10 @@ module.exports = function (options) {
       ...options.module,
       rules: [
         ...(options.module?.rules || []),
-        // Inline pdfkit font data: replaces fs.readFileSync calls for .afm
-        // files with the actual file contents as string literals. This runs
-        // as a pre-loader (before ts-loader) on pdfkit's source file.
+        // Inline pdfkit font data regardless of where node_modules/pdfkit is located
+        // (monorepo root node_modules, apps/backend/node_modules, or Hostinger hbuilds).
         {
-          test: /pdfkit/,
-          include: path.resolve(__dirname, '..', '..', 'node_modules', 'pdfkit', 'js'),
+          test: /[\\/]pdfkit[\\/]js[\\/]pdfkit(\.es)?\.js$/,
           enforce: 'pre',
           use: [
             {
@@ -51,6 +60,10 @@ module.exports = function (options) {
         },
       ],
     },
+    plugins: [
+      ...(options.plugins || []),
+      new CopyPdfkitDataPlugin(),
+    ],
     resolve: {
       ...options.resolve,
     },

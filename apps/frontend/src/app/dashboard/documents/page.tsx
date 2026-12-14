@@ -721,33 +721,38 @@ export default function DocumentVaultPage() {
         const response = await fetch(resolvedUrl);
         const blob = await response.blob();
         const blobUrl = window.URL.createObjectURL(blob);
-        window.open(blobUrl, '_blank');
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000);
         return;
       }
 
-      // If it is a generated certificate PDF, view it directly with token query param
-      // to bypass popup blocker and download enforcement.
-      if (fileUrl.includes('/pdf')) {
-        const separator = resolvedUrl.includes('?') ? '&' : '?';
-        const viewUrl = `${resolvedUrl}${separator}view=true${token ? `&token=${token}` : ''}`;
-        window.open(viewUrl, '_blank');
-        return;
-      }
+      const separator = resolvedUrl.includes('?') ? '&' : '?';
+      const fetchUrl = fileUrl.includes('/pdf')
+        ? `${resolvedUrl}${separator}view=true`
+        : resolvedUrl;
 
       const headers: Record<string, string> = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch(resolvedUrl, { headers });
-      if (!response.ok) throw new Error("Failed to fetch file");
+      const response = await fetch(fetchUrl, { headers });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err?.message || err?.error || "Failed to fetch document");
+      }
       const blob = await response.blob();
       const blobUrl = window.URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
-    } catch (error) {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (error: any) {
       console.error("Failed to view document:", error);
+      if (fileUrl.includes('/pdf')) {
+        toast.error(error?.message || "Failed to preview PDF document.");
+        return;
+      }
       const fallbackUrl = resolveFileUrl(fileUrl);
-      window.open(fallbackUrl, '_blank');
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -764,7 +769,7 @@ export default function DocumentVaultPage() {
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 100);
+        setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10_000);
         return;
       }
 
@@ -774,7 +779,10 @@ export default function DocumentVaultPage() {
       }
 
       const response = await fetch(resolvedUrl, { headers });
-      if (!response.ok) throw new Error("Failed to fetch file");
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err?.message || err?.error || "Failed to download file");
+      }
       const blob = await response.blob();
       const blobUrl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -783,9 +791,13 @@ export default function DocumentVaultPage() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 100);
-    } catch (error) {
-      console.error("Failed to force download, falling back to new tab:", error);
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10_000);
+    } catch (error: any) {
+      console.error("Failed to force download:", error);
+      if (fileUrl.includes('/pdf')) {
+        toast.error(error?.message || "Failed to download PDF document.");
+        return;
+      }
       const resolvedUrl = resolveFileUrl(fileUrl);
       const a = document.createElement('a');
       a.href = resolvedUrl;
