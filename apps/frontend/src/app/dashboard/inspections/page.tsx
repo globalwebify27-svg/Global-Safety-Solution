@@ -489,19 +489,19 @@ export default function InspectionsPage() {
         fetch(`${API_BASE_URL}/settings`, { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       const [iData, cData, eData, tempData, sData] = await Promise.all([
-        iRes.json(),
-        cRes.json(),
-        eRes.json(),
-        tempRes.json(),
-        sRes.json()
+        iRes.json().catch(() => null),
+        cRes.json().catch(() => null),
+        eRes.json().catch(() => null),
+        tempRes.json().catch(() => null),
+        sRes.json().catch(() => null)
       ]);
       
-      if (sData) setGlobalSettings(sData);
+      if (sRes.ok && sData) setGlobalSettings(sData);
       
-      if (Array.isArray(iData)) setInspections(iData);
-      if (Array.isArray(cData)) setClients(cData);
-      if (Array.isArray(tempData)) setTemplates(tempData);
-      if (Array.isArray(eData)) {
+      if (iRes.ok && Array.isArray(iData)) setInspections(iData);
+      if (cRes.ok && Array.isArray(cData)) setClients(cData);
+      if (tempRes.ok && Array.isArray(tempData)) setTemplates(tempData);
+      if (eRes.ok && Array.isArray(eData)) {
         setEngineers(eData.filter((u: any) => 
           u.is_active && 
           !u.roles?.some((ur: any) => ur.role?.name === 'CLIENT' || ur.role?.name === 'CLIENTS')
@@ -758,6 +758,9 @@ export default function InspectionsPage() {
         const createdInspection = await res.json();
         setOpenSchedule(false);
         setSchedulePdf(null);
+        setSelectedEngineerIds([]);
+        setEngineerSearchQuery("");
+        setIsEngineerDropdownOpen(false);
         setScheduleForm({
           client_id: "",
           project_id: "",

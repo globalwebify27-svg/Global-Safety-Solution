@@ -19,6 +19,7 @@ import { PaymentsController } from '../finance/payments.controller';
 import { WorkOrdersController } from '../work-orders/work-orders.controller';
 import { AccountingController } from '../accounting/accounting.controller';
 import { InspectionsController } from '../inspections/inspections.controller';
+import { CertificateTemplatesController } from '../certificates/certificate-templates.controller';
 
 const SALES_EXEC_PERMISSIONS = [
   'VIEW_DASHBOARD',
@@ -373,10 +374,60 @@ describe('RBAC Role Inheritance & Individual Section Overrides', () => {
       WorkOrdersController,
       AccountingController,
       InspectionsController,
+      CertificateTemplatesController,
     ];
     for (const ctrl of guardedControllers) {
       const guards = Reflect.getMetadata(GUARDS_METADATA, ctrl) || [];
       expect(guards).toContain(PermissionsGuard);
     }
+  });
+
+  it('Allows assigned Field Engineers (VIEW_FIELD_TASKS only) to read certificate templates while keeping template mutations admin-only', async () => {
+    const seededEngineerId = 'user-seeded-eng-1';
+    const seededEngUser = makeUserRecord({
+      id: seededEngineerId,
+      name: 'Seeded Field Engineer',
+      email: 'seeded-eng@globalsafety.com',
+      designation: 'Field Engineer',
+      roleName: 'FIELD_ENGINEER',
+      permissions: ['VIEW_DASHBOARD', 'VIEW_FIELD_TASKS'],
+    });
+    usersMap.set(seededEngineerId, seededEngUser);
+
+    const findAllPerms = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      CertificateTemplatesController.prototype.findAll,
+    );
+    const findOnePerms = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      CertificateTemplatesController.prototype.findOne,
+    );
+    const createPerms = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      CertificateTemplatesController.prototype.create,
+    );
+    const updatePerms = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      CertificateTemplatesController.prototype.update,
+    );
+    const removePerms = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      CertificateTemplatesController.prototype.remove,
+    );
+
+    expect(findAllPerms).toContain('VIEW_FIELD_TASKS');
+    expect(findOnePerms).toContain('VIEW_FIELD_TASKS');
+
+    expect(await guardForPerms(seededEngineerId, findAllPerms, 'GET')).toBe(true);
+    expect(await guardForPerms(seededEngineerId, findOnePerms, 'GET')).toBe(true);
+    expect(await guardForPerms(seededEngineerId, createPerms, 'POST')).toBe(false);
+    expect(await guardForPerms(seededEngineerId, updatePerms, 'PATCH')).toBe(false);
+    expect(await guardForPerms(seededEngineerId, removePerms, 'DELETE')).toBe(false);
+
+    // Unrelated non-field staff (Sales Executive without overrides) remain blocked from templates
+    expect(await guardForPerms(ankitId, findAllPerms, 'GET')).toBe(false);
+    // Super Admin keeps full access
+    expect(await guardForPerms(superAdminId, findAllPerms, 'GET')).toBe(true);
+    expect(await guardForPerms(superAdminId, createPerms, 'POST')).toBe(true);
   });
 });

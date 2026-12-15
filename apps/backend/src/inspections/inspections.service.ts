@@ -897,6 +897,7 @@ export class InspectionsService {
         },
         items: { orderBy: { sort_order: 'asc' } },
         expenditures: true,
+        certificates: true,
       },
       orderBy: [
         { created_at: 'desc' },

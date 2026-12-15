@@ -29,13 +29,13 @@ export class CertificateTemplatesController {
   }
 
   @Get()
-  @Permissions('READ_SETTING', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
+  @Permissions('READ_SETTING', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS', 'CREATE_DOCUMENT')
   findAll() {
     return this.certificatesService.findAllTemplates();
   }
 
   @Get(':id')
-  @Permissions('READ_SETTING', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS')
+  @Permissions('READ_SETTING', 'VIEW_INSPECTIONS', 'MANAGE_INSPECTIONS', 'VIEW_FIELD_TASKS', 'CREATE_DOCUMENT')
   findOne(@Param('id') id: string) {
     return this.certificatesService.findOneTemplate(id);
   }

@@ -514,7 +514,24 @@ export default function FieldTasksPage() {
 
   useEffect(() => {
     fetchTasks();
-  }, [token]);
+  }, [token, user?.id]);
+
+  const fetchTemplates = async () => {
+    if (!token) return;
+    try {
+      const tempRes = await fetch(`${API_BASE_URL}/certificate-templates`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const tempData = await tempRes.json().catch(() => null);
+      if (tempRes.ok && Array.isArray(tempData)) {
+        setTemplates(tempData);
+      } else if (!tempRes.ok) {
+        console.error("Failed to fetch certificate templates:", tempRes.status, tempData);
+      }
+    } catch (err) {
+      console.error("Error fetching certificate templates:", err);
+    }
+  };
 
   const fetchTasks = async () => {
     if (!token || !user) return;
@@ -525,18 +542,24 @@ export default function FieldTasksPage() {
         fetch(`${API_BASE_URL}/certificate-templates`, { headers: { Authorization: `Bearer ${token}` } }),
         fetch(`${API_BASE_URL}/settings`, { headers: { Authorization: `Bearer ${token}` } })
       ]);
-      const [tData, tempData, sData] = await Promise.all([tRes.json(), tempRes.json(), sRes.json()]);
-      if (sData) {
+      const [tData, tempData, sData] = await Promise.all([
+        tRes.json().catch(() => null),
+        tempRes.json().catch(() => null),
+        sRes.json().catch(() => null),
+      ]);
+      if (sRes.ok && sData) {
         setGlobalSettings(sData);
         if (sData.default_license_no) {
           setCertCompetencyNo(sData.default_license_no);
         }
       }
-      if (Array.isArray(tData)) {
+      if (tRes.ok && Array.isArray(tData)) {
         setTasks(tData);
       }
-      if (Array.isArray(tempData)) {
+      if (tempRes.ok && Array.isArray(tempData)) {
         setTemplates(tempData);
+      } else if (!tempRes.ok) {
+        console.error("Failed to fetch certificate templates:", tempRes.status, tempData);
       }
     } catch (e) {
       console.error(e);
@@ -780,8 +803,13 @@ export default function FieldTasksPage() {
             }
             return item;
           });
-          setSelectedTask({ ...selectedTask, items: updatedItems });
+          const updatedTask = { ...selectedTask, items: updatedItems };
+          setSelectedTask(updatedTask);
+          setTasks(prev => prev.map(t => (t.id === selectedTask.id ? updatedTask : t)));
         }
+      } else {
+        const errData = await res.json().catch(() => null);
+        toast.error(errData?.message || "Failed to update item");
       }
     } catch (e) {
       toast.error("Failed to update item");
@@ -1782,6 +1810,10 @@ export default function FieldTasksPage() {
               onClick={() => {
                 setSelectedTask(task);
                 setView('details');
+                refreshSelectedTask(task.id);
+                if (templates.length === 0) {
+                  fetchTemplates();
+                }
               }}
               className="group bg-card hover:bg-muted/20 border border-border rounded-[2rem] p-6 transition-all duration-300 cursor-pointer shadow-sm hover:shadow-xl relative overflow-hidden"
             >
