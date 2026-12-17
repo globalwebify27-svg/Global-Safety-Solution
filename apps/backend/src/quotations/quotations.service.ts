@@ -1338,11 +1338,12 @@ export class QuotationsService {
 
     const filename = this.sanitizePdfFilename(quotation.quote_number);
     const canonicalPath = this.getCanonicalQuotationPdfPath(quotation.id);
+    const versionMarkerPath = `${canonicalPath}.v2`;
     const canonicalUrl = `/quotations/${quotation.id}/pdf`;
     const org = await this.getOrganizationProfile();
 
-    // 1. Serve cached canonical PDF if present, non-empty, and newer than last quotation or organization setting update
-    if (!forceRegenerate && fs.existsSync(canonicalPath)) {
+    // 1. Serve cached canonical PDF if present, version-matched, non-empty, and newer than last quotation or organization setting update
+    if (!forceRegenerate && fs.existsSync(canonicalPath) && fs.existsSync(versionMarkerPath)) {
       try {
         const stat = fs.statSync(canonicalPath);
         const quotationUpdatedMs = quotation.updated_at ? new Date(quotation.updated_at).getTime() : 0;
@@ -1366,6 +1367,7 @@ export class QuotationsService {
         fs.mkdirSync(dir, { recursive: true });
       }
       await fs.promises.writeFile(canonicalPath, buffer);
+      await fs.promises.writeFile(versionMarkerPath, 'v2');
     } catch (writeErr: any) {
       console.warn('[QuotationPDF] Non-fatal disk cache write warning:', writeErr?.message);
     }
@@ -1479,7 +1481,11 @@ export class QuotationsService {
 
     return new Promise((resolve, reject) => {
       // Set bufferPages: true to allow footer drawing with correct page count at the end
-      const docOptions: any = { margin: 40, size: 'A4', bufferPages: true };
+      const docOptions: any = {
+        margins: { top: 40, bottom: 20, left: 40, right: 40 },
+        size: 'A4',
+        bufferPages: true,
+      };
       const doc = new PDFDocument(docOptions);
       const buffers: Buffer[] = [];
 
@@ -1741,10 +1747,10 @@ export class QuotationsService {
         measuredTermsHeight = doc.heightOfString(legacyNotesText || quotation.notes, { width: 280 }) + 40;
       }
 
-      const sigHeight = 120;
+      const sigHeight = 80;
       const blockSpaceNeeded = Math.max(measuredTermsHeight, sigHeight);
 
-      if (currentY + blockSpaceNeeded > maxY) {
+      if (currentY + 15 + blockSpaceNeeded > maxY) {
         doc.addPage();
         currentY = 50;
       }
@@ -1786,12 +1792,10 @@ export class QuotationsService {
         termsEndY = sigY + 15 + doc.heightOfString(bodyText, { width: 280 });
       }
 
-      const thankYouY = Math.max(termsEndY + 8, sigY + 95);
-      doc.font('Helvetica-Oblique').fontSize(9.5).fillColor(goldColor).text('Thank you for your business!', 40, thankYouY);
+      const thankYouY = Math.max(termsEndY + 8, sigY + 82);
+      doc.font('Helvetica-Oblique').fontSize(9.5).fillColor(goldColor).text('Thank you for your business!', 40, thankYouY, { lineBreak: false });
 
-      // Draw right side: Signatures & Stamp
-      const repName = quotation.authorized_rep_name || 'Er. Rahul Sharma';
-      const repDesg = quotation.authorized_rep_designation || 'Competent Person (Chief Inspector)';
+      // Draw right side: Company sign-off & Stamp
       const signOffCompany = companyName.toLowerCase().startsWith('m/s') ? companyName : `M/s ${companyName}`;
 
       doc.font('Helvetica-Bold').fontSize(8.5).fillColor(primaryColor).text(`For ${signOffCompany}:`, 360, sigY);
@@ -1799,10 +1803,6 @@ export class QuotationsService {
       if (stampSigBuffer) {
         doc.image(stampSigBuffer, 360, sigY + 15, { width: 140, height: 60 });
       }
-
-      doc.font('Helvetica-Bold').fillColor(goldColor).fontSize(8.5).text(repName, 360, sigY + 80, { width: 190 });
-      doc.font('Helvetica').fontSize(7.5).fillColor('#64748b').text(repDesg, 360, sigY + 90, { width: 190 });
-      doc.text(companyName, 360, sigY + 100, { width: 190 });
 
       // Add page numbers and borders dynamically to all pages
       const range = doc.bufferedPageRange();
@@ -1820,14 +1820,17 @@ export class QuotationsService {
         // Outer border
         doc.rect(20, 20, 555, 802).lineWidth(0.5).stroke(primaryColor);
 
-        // Footer text
+        // Footer text (temporarily zero bottom margin + lineBreak: false so PDFKit never spawns a blank page)
+        const prevBottomMargin = doc.page.margins.bottom;
+        doc.page.margins.bottom = 0;
         doc.fillColor('#64748b').fontSize(7.5).font('Helvetica');
         doc.text(
           `Page ${i + 1} of ${range.count}${footerSuffix ? `   |   ${footerSuffix}` : ''}`,
           40,
-          808,
-          { align: 'center', width: 515 }
+          805,
+          { align: 'center', width: 515, lineBreak: false }
         );
+        doc.page.margins.bottom = prevBottomMargin;
       }
 
       // Finish PDF doc

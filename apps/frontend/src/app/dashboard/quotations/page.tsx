@@ -1340,14 +1340,6 @@ function QuotationsContent() {
                     <div style={{ height: '70px', margin: '5px 0', textAlign: 'center' }}>
                       <img src="/default-stamp-signature.png" alt="Stamp and Signature" style={{ height: '65px', objectFit: 'contain', display: 'inline-block' }} />
                     </div>
-                    
-                    <div style={{ borderTop: '1px solid #94a3b8', display: 'inline-block', width: '200px', paddingTop: '5px', textAlign: 'center', color: '#b8860b', fontWeight: 'bold' }}>
-                      {selectedQuote.authorized_rep_name || 'Er. Rahul Sharma'}<br/>
-                      <span style={{ fontSize: '8px', color: '#64748b', fontWeight: 'normal' }}>
-                        {selectedQuote.authorized_rep_designation || 'Competent Person (Chief Inspector)'}<br/>
-                        Global Safety Solution
-                      </span>
-                    </div>
                   </td>
                 </tr>
               </tbody>

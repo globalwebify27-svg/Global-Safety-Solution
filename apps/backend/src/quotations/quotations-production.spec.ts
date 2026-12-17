@@ -8,6 +8,8 @@ import { ForbiddenException, UnauthorizedException, BadRequestException } from '
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as zlib from 'zlib';
+import { PDFDocument } from 'pdf-lib';
 import { QuotationsService } from './quotations.service';
 import { LocalStorageService } from '../common/services/local-storage.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
@@ -500,5 +502,120 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
     const pdf = await quotationsService.getOrCreateQuotationPdf(created.id);
     expect(pdf.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
     expect(pdf.buffer.length).toBeGreaterThan(1500);
+  });
+
+  it('PHASE3-01: generates single-page quotation PDF without blank second page and removes Competent Person signature lines', async () => {
+    const sampleQuote = {
+      id: 'quote-phase3',
+      quote_number: 'GSS/MELPL/REV-QUOT/244/2026',
+      date: new Date('2026-11-18T00:00:00Z'),
+      subtotal: 389240,
+      discount: 0,
+      cgst: 35031.6,
+      sgst: 35031.6,
+      igst: 0,
+      tax_amount: 70063.2,
+      total_amount: 459303.2,
+      authorized_rep_name: 'ARUN THAKUR',
+      authorized_rep_designation: 'Competent Person (Chief Inspector)',
+      billing_address: 'Village - Laxmi Rampur Chakla, Block Madhepura - 852113 (Bihar)',
+      client: {
+        name: 'Madhepura Electric Locomotive Pvt. Ltd.',
+        contact_person: 'ARUN THAKUR',
+        email: 'arunkumar.thakur@alstomgroup.com',
+        phone: '9113798201',
+      },
+      items: [
+        { description: 'TOOLS & TACKLES', quantity: 1, uom: 'NOS', unit_price: 349240, total: 349240 },
+        { description: 'VISIT CHARGE', quantity: 10, uom: 'PER DAY', unit_price: 4000, total: 40000 },
+      ],
+      notes: '<!--GSS_TERMS:{"gst":"18% Excluding","validity":"30 days","visit_charges":"Added","arrangement":"NA.","payment":"50% advance and 50% after share of soft copy and dispatch of hard copy.","completion_of_work":"Within 30 working days after issue of PO/WO.","vendor_code":"NA","additional_notes":""}-->',
+      updated_at: new Date('2026-11-18T00:00:00Z'),
+    };
+    quotationStore.set(sampleQuote.id, sampleQuote);
+
+    const { buffer } = await quotationsService.getOrCreateQuotationPdf(sampleQuote.id);
+    const parsedPdf = await PDFDocument.load(buffer);
+    expect(parsedPdf.getPageCount()).toBe(1);
+
+    // Inspect uncompressed PDF streams to confirm signature text removal
+    const rawStr = buffer.toString('latin1');
+    const streamMatches = [...rawStr.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)];
+    let decodedText = '';
+    for (const m of streamMatches) {
+      let chunk = '';
+      try {
+        chunk = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+      } catch {
+        continue; // skip binary image streams
+      }
+      const tjLines = chunk
+        .split(/\r?\n/)
+        .filter((line) => line.includes('TJ'))
+        .map((line) =>
+          [...line.matchAll(/<([0-9a-fA-F]+)>/g)]
+            .map(([, hex]) => Buffer.from(hex, 'hex').toString('latin1'))
+            .join(''),
+        )
+        .join('\n');
+      decodedText += `${tjLines}\n`;
+    }
+
+    expect(decodedText).toContain('For M/s Global Safety Solution:');
+    expect(decodedText).toContain('Page 1 of 1');
+    expect(decodedText).not.toContain('Competent Person');
+    expect(decodedText).not.toContain('Er. Rahul Sharma');
+    // ARUN THAKUR should only appear once (in Bill To Attn), never in signature section
+    expect(decodedText.match(/ARUN THAKUR/g)?.length).toBe(1);
+  });
+
+  it('PHASE3-02: invalidates stale pre-v2 cached quotation PDFs on disk automatically', async () => {
+    const canonicalPath = path.join(tmpUploadDir, 'quotations', 'quote-1.pdf');
+    fs.mkdirSync(path.dirname(canonicalPath), { recursive: true });
+    fs.writeFileSync(canonicalPath, '%PDF-1.4 STALE_OLD_CACHED_PDF');
+
+    const { buffer } = await quotationsService.getOrCreateQuotationPdf('quote-1');
+    expect(buffer.toString('utf8')).not.toContain('STALE_OLD_CACHED_PDF');
+    expect(fs.existsSync(`${canonicalPath}.v2`)).toBe(true);
+
+    const parsedPdf = await PDFDocument.load(buffer);
+    expect(parsedPdf.getPageCount()).toBe(1);
+  });
+
+  it('PHASE3-03: paginates multi-page quotations cleanly without adding a trailing blank page', async () => {
+    const manyItems = Array.from({ length: 28 }, (_, i) => ({
+      description: `Safety Equipment Inspection & Certification Item #${i + 1}`,
+      quantity: 1,
+      uom: 'NOS',
+      unit_price: 1000,
+      total: 1000,
+    }));
+
+    const multiQuote = {
+      id: 'quote-multipage',
+      quote_number: 'GSS/QT/2026/099',
+      date: new Date('2026-11-18T00:00:00Z'),
+      subtotal: 28000,
+      discount: 0,
+      cgst: 2520,
+      sgst: 2520,
+      igst: 0,
+      tax_amount: 5040,
+      total_amount: 33040,
+      client: {
+        name: 'Multi Page Test Client',
+        contact_person: 'Contact Person',
+        email: 'client@multipage.test',
+        phone: '9999999999',
+      },
+      items: manyItems,
+      notes: '<!--GSS_TERMS:{"gst":"18% Excluding","validity":"30 days","visit_charges":"Added","arrangement":"NA.","payment":"50% advance and 50% after share of soft copy and dispatch of hard copy.","completion_of_work":"Within 30 working days after issue of PO/WO.","vendor_code":"NA","additional_notes":""}-->',
+      updated_at: new Date('2026-11-18T00:00:00Z'),
+    };
+    quotationStore.set(multiQuote.id, multiQuote);
+
+    const { buffer } = await quotationsService.getOrCreateQuotationPdf(multiQuote.id);
+    const parsedPdf = await PDFDocument.load(buffer);
+    expect(parsedPdf.getPageCount()).toBe(2);
   });
 });
