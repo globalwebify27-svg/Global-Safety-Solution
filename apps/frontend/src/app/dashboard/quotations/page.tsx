@@ -594,7 +594,7 @@ function QuotationsContent() {
                             value={item.description}
                             onChange={(e) => updateItem(idx, 'description', e.target.value)}
                             placeholder="Safety Audit, Training, etc."
-                            className="bg-background border-border h-10 text-sm rounded-lg text-foreground"
+                            className="bg-background border-border h-10 text-sm rounded-lg text-foreground placeholder:text-muted-foreground/50"
                             required
                           />
                         </div>
