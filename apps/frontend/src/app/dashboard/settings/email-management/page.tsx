@@ -99,9 +99,9 @@ export default function EmailManagementPage() {
   // 7. Queue Metrics State
   const [queueStats, setQueueStats] = useState({
     active_jobs: 0,
-    waiting_jobs: 2,
-    failed_jobs: 1,
-    completed_today: 48,
+    waiting_jobs: 0,
+    failed_jobs: 0,
+    completed_today: 0,
     queue_status: "RUNNING",
     uptime_seconds: 86400,
   });
@@ -1732,7 +1732,12 @@ export default function EmailManagementPage() {
       </Dialog>
 
       {/* TAB 5: EMAIL LOGS */}
-      {activeTab === "logs" && (
+      {activeTab === "logs" && (() => {
+        const filteredLogs = logFilter === "ALL"
+          ? logs
+          : logs.filter((l) => String(l.status || "").toUpperCase() === logFilter);
+
+        return (
         <div className="bg-card border border-border rounded-3xl p-8 shadow-xs space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
             <div>
@@ -1740,6 +1745,22 @@ export default function EmailManagementPage() {
               <p className="text-muted-foreground text-xs font-medium">
                 Complete history of system email dispatches and error traces.
               </p>
+            </div>
+            <div className="flex items-center gap-1 bg-muted p-1 rounded-xl w-max">
+              {["ALL", "SENT", "PENDING", "QUEUED", "FAILED"].map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setLogFilter(st)}
+                  className={cn(
+                    "px-3 py-1 rounded-lg text-xs font-bold transition-all",
+                    logFilter === st
+                      ? "bg-card text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {st}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1756,40 +1777,57 @@ export default function EmailManagementPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {logs.map((log) => (
-                  <tr key={log.id} className="hover:bg-accent/50 transition-colors">
-                    <td className="p-4 font-bold text-foreground">{log.recipient}</td>
-                    <td className="p-4 font-medium text-foreground">{log.subject}</td>
-                    <td className="p-4">
-                      <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                        {log.module}
-                      </span>
-                    </td>
-                    <td className="p-4">
-                      <span
-                        className={cn(
-                          "px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-flex items-center gap-1",
-                          log.status === "SENT" && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-                          log.status === "QUEUED" && "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                          log.status === "FAILED" && "bg-rose-500/10 text-rose-600 dark:text-rose-400"
-                        )}
-                      >
-                        {log.status}
-                      </span>
-                    </td>
-                    <td className="p-4 text-xs text-muted-foreground font-mono">
-                      {log.sent_date ? new Date(log.sent_date).toLocaleString() : "Pending"}
-                    </td>
-                    <td className="p-4 text-xs text-rose-500 font-mono">
-                      {log.error_message || "-"}
+                {filteredLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-10 text-center text-muted-foreground font-medium">
+                      {logFilter === "ALL"
+                        ? "No email delivery logs recorded yet."
+                        : `No email delivery logs found with status ${logFilter}.`}
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-accent/50 transition-colors">
+                      <td className="p-4 font-bold text-foreground">{log.recipient}</td>
+                      <td className="p-4 font-medium text-foreground">{log.subject}</td>
+                      <td className="p-4">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                          {log.module}
+                        </span>
+                      </td>
+                      <td className="p-4">
+                        <span
+                          className={cn(
+                            "px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-flex items-center gap-1",
+                            log.status === "SENT" && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+                            (log.status === "QUEUED" || log.status === "PENDING") && "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                            log.status === "SENDING" && "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+                            log.status === "SCHEDULED" && "bg-purple-500/10 text-purple-600 dark:text-purple-400",
+                            log.status === "FAILED" && "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                          )}
+                        >
+                          {log.status}
+                        </span>
+                      </td>
+                      <td className="p-4 text-xs text-muted-foreground font-mono">
+                        {log.sent_date
+                          ? new Date(log.sent_date).toLocaleString()
+                          : log.status === "FAILED"
+                            ? "Failed"
+                            : "Pending"}
+                      </td>
+                      <td className="p-4 text-xs text-rose-500 font-mono">
+                        {log.error_message || "-"}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 5.5: WHATSAPP LOGS */}
       {activeTab === "whatsapp-logs" && (

@@ -210,18 +210,25 @@ export class LeadsService {
         'Lead does not have a registered email address',
       );
     }
+    let result: any = null;
     if (this.templateEngine) {
-      await this.templateEngine.sendTemplatedEmail({
+      const safeHtmlMessage = String(message || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br />');
+      result = await this.templateEngine.sendTemplatedEmail({
         templateCode: 'CUSTOM_EMAIL',
         to: lead.email,
+        subjectOverride: subject || undefined,
         context: {
           client_name: lead.contact_person || lead.company_name || 'Valued Client',
-          custom_message: message.replace(/\n/g, '<br />'),
+          custom_message: safeHtmlMessage,
         },
         module: 'LEADS',
       });
     } else if (this.mailService) {
-      await this.mailService.sendMail({
+      result = await this.mailService.sendMail({
         to: lead.email,
         subject,
         html: `<p>${message.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br />')}</p>`,
@@ -229,18 +236,27 @@ export class LeadsService {
       });
     }
 
-    // Log the audit
-    await this.prisma.auditLog.create({
-      data: {
-        entity_type: 'LEAD',
-        entity_id: id,
-        action: 'EMAIL_DISPATCHED',
-        new_data: JSON.stringify({ subject, recipient: lead.email }),
-        user_id: 'System'
-      }
-    });
+    const isSkipped = result?.status === 'SKIPPED_DISABLED';
+    if (!isSkipped) {
+      // Log the audit
+      await this.prisma.auditLog.create({
+        data: {
+          entity_type: 'LEAD',
+          entity_id: id,
+          action: 'EMAIL_DISPATCHED',
+          new_data: JSON.stringify({ subject, recipient: lead.email }),
+          user_id: 'System'
+        }
+      });
+    }
 
-    return { success: true, message: 'Email dispatched successfully' };
+    return {
+      success: true,
+      message: isSkipped
+        ? 'Email dispatch skipped (Notification rule is disabled).'
+        : 'Email dispatched successfully',
+      result,
+    };
   }
 
   async addTransaction(leadId: string, data: any, userId: string) {

@@ -15,6 +15,7 @@ jest.mock('nodemailer', () => ({
 }));
 
 import { PERMISSIONS_KEY } from '../auth/decorators/permissions.decorator';
+import { ClientsService } from '../clients/clients.service';
 import { decrypt, encrypt } from '../common/utils/crypto.util';
 import { EmailManagementController } from './email-management.controller';
 import { EmailManagementService } from './email-management.service';
@@ -185,6 +186,7 @@ describe('Phase 5: Email Template Audit, Full Editor, SMTP Security & Gmail Comp
         findUnique: jest.fn(async ({ where }: any) => {
           return emailLogStore.find((l) => l.id === where.id) || null;
         }),
+        findMany: jest.fn(async () => [...emailLogStore]),
         update: jest.fn(async ({ where, data }: any) => {
           const idx = emailLogStore.findIndex((l) => l.id === where.id);
           if (idx === -1) throw new Error('EmailLog not found');
@@ -195,6 +197,17 @@ describe('Phase 5: Email Template Audit, Full Editor, SMTP Security & Gmail Comp
       notificationRule: {
         findUnique: jest.fn(async ({ where }: any) => {
           return notificationRuleStore.get(where.event_code) || null;
+        }),
+        findFirst: jest.fn(async ({ where }: any) => {
+          const candidates = Array.isArray(where?.OR)
+            ? where.OR.map((c: any) => c.event_name).filter(Boolean)
+            : where?.event_name
+              ? [where.event_name]
+              : [];
+          for (const key of candidates) {
+            if (notificationRuleStore.has(key)) return notificationRuleStore.get(key);
+          }
+          return null;
         }),
         findMany: jest.fn(async () => Array.from(notificationRuleStore.values())),
       },
@@ -549,5 +562,97 @@ describe('Phase 5: Email Template Audit, Full Editor, SMTP Security & Gmail Comp
         'MANAGE_SYSTEM',
       ]);
     }
+  });
+
+  it('PHASE2-01: getEmailLogs returns empty array instead of synthetic demo logs when email_logs table is empty', async () => {
+    const emptyLogs = await emailManagementService.getEmailLogs();
+    expect(emptyLogs).toEqual([]);
+  });
+
+  it('PHASE2-02: normalizeTemplateCode maps INSPECTION_SCHEDULED to SITE_VISIT_SCHEDULE and disabled rules skip EmailQueue', async () => {
+    expect(templateEngine.normalizeTemplateCode('INSPECTION_SCHEDULED')).toBe(
+      'SITE_VISIT_SCHEDULE',
+    );
+
+    notificationRuleStore.set('SITE_VISIT_SCHEDULE', {
+      id: 'rule-2',
+      event_name: 'SITE_VISIT_SCHEDULE',
+      is_email_enabled: false,
+    });
+
+    const realQueue = new EmailQueueService(mockPrisma, mockMailService);
+    const engineWithRealQueue = new TemplateEngineService(
+      mockPrisma,
+      mockMailService,
+      realQueue,
+      {} as any,
+      { enqueueNotification: jest.fn() } as any,
+    );
+
+    const res = await engineWithRealQueue.sendTemplatedEmail({
+      templateCode: 'INSPECTION_SCHEDULED',
+      to: 'client@realcustomer.test',
+      context: { client_name: 'Real Client' },
+      module: 'INSPECTIONS',
+    });
+
+    expect(res.status).toBe('SKIPPED_DISABLED');
+    expect(emailLogStore).toHaveLength(0);
+    expect(mockMailService.sendMail).not.toHaveBeenCalled();
+  });
+
+  it('PHASE2-03: sendTemplatedEmail honors subjectOverride and ClientsService.sendCustomEmail respects disabled CUSTOM_EMAIL rule', async () => {
+    mockPrisma.client.findUnique = jest.fn(async () => ({
+      id: 'client-1',
+      name: 'Client Org',
+      email: 'contact@clientorg.test',
+    }));
+
+    notificationRuleStore.set('CUSTOM_EMAIL', {
+      id: 'rule-11',
+      event_name: 'CUSTOM_EMAIL',
+      is_email_enabled: false,
+    });
+
+    const realQueue = new EmailQueueService(mockPrisma, mockMailService);
+    const engineWithRealQueue = new TemplateEngineService(
+      mockPrisma,
+      mockMailService,
+      realQueue,
+      {} as any,
+      { enqueueNotification: jest.fn() } as any,
+    );
+    const clientsService = new ClientsService(
+      mockPrisma,
+      engineWithRealQueue,
+      mockMailService,
+      { enqueueNotification: jest.fn() } as any,
+    );
+
+    const skippedRes = await clientsService.sendCustomEmail(
+      'client-1',
+      'contact@clientorg.test',
+      'Custom Subject Line',
+      'Hello team',
+    );
+    expect(skippedRes.result.status).toBe('SKIPPED_DISABLED');
+    expect(emailLogStore).toHaveLength(0);
+
+    notificationRuleStore.set('CUSTOM_EMAIL', {
+      id: 'rule-11',
+      event_name: 'CUSTOM_EMAIL',
+      is_email_enabled: true,
+    });
+
+    const sentRes = await clientsService.sendCustomEmail(
+      'client-1',
+      'contact@clientorg.test',
+      'Custom Subject Line',
+      'Hello team',
+    );
+    expect(sentRes.success).toBe(true);
+    expect(emailLogStore).toHaveLength(1);
+    expect(emailLogStore[0].subject).toBe('Custom Subject Line');
+    expect(emailLogStore[0].template_code).toBe('CUSTOM_EMAIL');
   });
 });

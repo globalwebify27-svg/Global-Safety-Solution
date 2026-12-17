@@ -711,24 +711,15 @@ export class EmailManagementService implements OnModuleInit {
 
   // --- 5. EMAIL LOGS ---
   async getEmailLogs() {
-    const defaultLogs = [
-      { id: 'log-1', recipient: 'client@acmecorp.com', subject: 'Quotation #QT-2026-004 Issued', module: 'QUOTATIONS', status: 'SENT', sent_date: new Date(), error_message: null },
-      { id: 'log-2', recipient: 'karan@globalsafety.com', subject: 'Site Inspection Scheduled', module: 'INSPECTIONS', status: 'SENT', sent_date: new Date(), error_message: null },
-      { id: 'log-3', recipient: 'admin@globalsafety.com', subject: '⚠️ Certificate Expiry Notice', module: 'VAULT', status: 'QUEUED', sent_date: null, error_message: null },
-      { id: 'log-4', recipient: 'vendor@supplier.com', subject: 'Purchase Order #PO-991', module: 'INVENTORY', status: 'FAILED', sent_date: null, error_message: 'SMTP Connection Timeout (Host unreachable)' },
-    ];
-
     try {
-      const logs = await this.prisma.emailLog.findMany({
+      return await this.prisma.emailLog.findMany({
         orderBy: { created_at: 'desc' },
         take: 100,
       });
-      if (logs.length > 0) return logs;
-    } catch (e) {
-      this.logger.warn(`getEmailLogs DB query notice: ${e.message}`);
+    } catch (e: any) {
+      this.logger.warn(`getEmailLogs DB query notice: ${e?.message}`);
+      return [];
     }
-
-    return defaultLogs;
   }
 
   async createEmailLog(data: any) {

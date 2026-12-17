@@ -12,6 +12,7 @@ export interface SendTemplatedMailOptions {
   attachments?: any[];
   module?: string;
   scheduledFor?: Date;
+  subjectOverride?: string;
 }
 
 export interface DefaultEmailTemplateSeed {
@@ -485,6 +486,7 @@ export class TemplateEngineService {
     const upper = String(code || '').trim().toUpperCase();
     if (upper === 'TASK_ASSIGNED') return 'ENGINEER_TASK_ASSIGNMENT';
     if (upper === 'CERTIFICATE_EXPIRING') return 'CERTIFICATE_EXPIRING_15';
+    if (upper === 'INSPECTION_SCHEDULED') return 'SITE_VISIT_SCHEDULE';
     return upper;
   }
 
@@ -874,7 +876,7 @@ export class TemplateEngineService {
 
     const logRecord = await this.emailQueue.enqueueEmail({
       recipient: options.to,
-      subject: rendered.subject,
+      subject: options.subjectOverride?.trim() || rendered.subject,
       bodyHtml: rendered.html,
       bodyText: rendered.text,
       module: options.module || normalizedCode,

@@ -262,7 +262,14 @@ export class ClientsService {
       module: 'CLIENT',
     });
 
-    return { success: true, message: `Welcome email with secure password setup link sent to ${targetEmail}`, result };
+    const isSkipped = (result as any)?.status === 'SKIPPED_DISABLED';
+    return {
+      success: true,
+      message: isSkipped
+        ? 'Welcome email skipped (Notification rule is disabled).'
+        : `Welcome email with secure password setup link sent to ${targetEmail}`,
+      result,
+    };
   }
 
   async sendPortalCredentials(id: string, recipientEmail?: string) {
@@ -288,7 +295,14 @@ export class ClientsService {
       module: 'CLIENT',
     });
 
-    return { success: true, message: `Secure portal access link emailed to ${targetEmail}`, result };
+    const isSkipped = (result as any)?.status === 'SKIPPED_DISABLED';
+    return {
+      success: true,
+      message: isSkipped
+        ? 'Portal credentials email skipped (Notification rule is disabled).'
+        : `Secure portal access link emailed to ${targetEmail}`,
+      result,
+    };
   }
 
   async sendCustomEmail(id: string, recipientEmail: string, subject: string, message: string) {
@@ -298,19 +312,31 @@ export class ClientsService {
     const targetEmail = recipientEmail || client.email;
     if (!targetEmail) throw new BadRequestException('Recipient email address is required.');
 
-    const result = await this.mailService.sendMail({
+    const safeHtmlMessage = String(message || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\n/g, '<br />');
+
+    const result = await this.templateEngine.sendTemplatedEmail({
+      templateCode: 'CUSTOM_EMAIL',
       to: targetEmail,
-      subject: subject || `Notification from Global Safety Solution`,
-      html: `<div style="font-family: Arial, sans-serif; padding: 20px; color: #1e293b;">
-        <h3 style="color: #2563eb;">Message for ${client.name}</h3>
-        <p>${message}</p>
-        <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-        <p style="font-size: 12px; color: #64748b;">Sent via Global Safety Solution Client Portal</p>
-      </div>`,
+      subjectOverride: subject || `Notification from Global Safety Solution`,
+      context: {
+        client_name: client.name,
+        custom_message: safeHtmlMessage,
+      },
       module: 'CLIENT',
     });
 
-    return { success: true, message: `Custom email sent to ${targetEmail}`, result };
+    const isSkipped = (result as any)?.status === 'SKIPPED_DISABLED';
+    return {
+      success: true,
+      message: isSkipped
+        ? 'Custom email skipped (Notification rule is disabled).'
+        : `Custom email sent to ${targetEmail}`,
+      result,
+    };
   }
 
   async sendCustomWhatsApp(
