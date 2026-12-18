@@ -237,9 +237,6 @@ export default function CertificateTemplatesPage() {
                   <h3 className="text-md font-bold text-white flex items-center gap-2">
                     <ClipboardList className="w-5 h-5 text-blue-400" /> Custom Certificate Fields
                   </h3>
-                  <Button variant="outline" size="sm" onClick={handleAddField} className="border-slate-850 hover:bg-slate-800 text-xs font-bold text-slate-300">
-                    <Plus className="w-3.5 h-3.5 mr-1" /> Add Field
-                  </Button>
                 </div>
 
                 <div className="space-y-3">
@@ -288,6 +285,12 @@ export default function CertificateTemplatesPage() {
                   {fields.length === 0 && (
                     <p className="text-xs text-slate-500 text-center py-4">No custom fields defined. Simple checklist data will be printed on the certificate.</p>
                   )}
+                </div>
+
+                <div className="flex justify-start mt-4">
+                  <Button type="button" variant="outline" size="sm" onClick={handleAddField} className="border-slate-850 hover:bg-slate-800 text-xs font-bold text-slate-300">
+                    <Plus className="w-3.5 h-3.5 mr-1" /> Add Field
+                  </Button>
                 </div>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -91,7 +91,63 @@ export class ProjectsService {
     });
   }
 
+  private async findDuplicateOrderNumberProject(
+    clientId: string,
+    orderNumber: string,
+    excludeProjectId?: string,
+  ) {
+    const normalized = orderNumber.trim().toLowerCase();
+    if (!normalized) return null;
+
+    const clientProjects = await this.prisma.project.findMany({
+      where: {
+        client_id: clientId,
+        order_number: { not: null },
+        ...(excludeProjectId ? { id: { not: excludeProjectId } } : {}),
+      },
+      select: { id: true, name: true, order_number: true },
+    });
+
+    return (
+      clientProjects.find(
+        (p) => (p.order_number || '').trim().toLowerCase() === normalized,
+      ) || null
+    );
+  }
+
   async create(data: any) {
+    if (!data.client_id) {
+      throw new BadRequestException('Client / Organization is required.');
+    }
+
+    const normalizedOrderNumber = data.order_number
+      ? String(data.order_number).trim()
+      : null;
+
+    if (normalizedOrderNumber) {
+      const duplicate = await this.findDuplicateOrderNumberProject(
+        data.client_id,
+        normalizedOrderNumber,
+      );
+      if (duplicate) {
+        throw new ConflictException(
+          `A project ("${duplicate.name}") with Order Number "${normalizedOrderNumber}" already exists for this client.`,
+        );
+      }
+    }
+
+    if (data.quotation_id) {
+      const existingByQuote = await this.prisma.project.findFirst({
+        where: { quotation_id: data.quotation_id },
+        select: { id: true, name: true },
+      });
+      if (existingByQuote) {
+        throw new ConflictException(
+          `A project ("${existingByQuote.name}") already exists for this quotation.`,
+        );
+      }
+    }
+
     const project = await this.prisma.project.create({
       data: {
         client_id: data.client_id,
@@ -103,7 +159,7 @@ export class ProjectsService {
         status: data.status || 'PENDING',
         start_date: data.start_date ? new Date(data.start_date) : null,
         end_date: data.end_date ? new Date(data.end_date) : null,
-        order_number: data.order_number || null,
+        order_number: normalizedOrderNumber || null,
         order_date: data.order_date ? new Date(data.order_date) : null,
       },
     });
@@ -138,6 +194,18 @@ export class ProjectsService {
     }
     if (allowedData.order_number !== undefined) {
       allowedData.order_number = allowedData.order_number ? String(allowedData.order_number).trim() : null;
+      if (allowedData.order_number) {
+        const duplicate = await this.findDuplicateOrderNumberProject(
+          existing.client_id,
+          allowedData.order_number,
+          id,
+        );
+        if (duplicate) {
+          throw new ConflictException(
+            `Another project ("${duplicate.name}") with Order Number "${allowedData.order_number}" already exists for this client.`,
+          );
+        }
+      }
     }
 
     const project = await this.prisma.project.update({

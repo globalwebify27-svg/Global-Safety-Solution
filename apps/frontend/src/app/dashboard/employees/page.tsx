@@ -791,11 +791,14 @@ export default function EmployeesPage() {
                         });
                       }} 
                       required
-                      className="w-full h-12 px-4 bg-background/50 border border-border rounded-xl focus:ring-emerald-500 focus:outline-none appearance-none"
+                      className={cn(
+                        "w-full h-12 px-4 bg-background/50 border border-border rounded-xl focus:ring-emerald-500 focus:outline-none appearance-none",
+                        onboardForm.role_id ? "text-foreground" : "text-muted-foreground/50"
+                      )}
                     >
                       <option value="" disabled>Select Role</option>
                       {roles.map(r => (
-                        <option key={r.id} value={r.id}>{r.name.replace(/_/g, ' ')}</option>
+                        <option key={r.id} value={r.id} className="text-foreground">{r.name.replace(/_/g, ' ')}</option>
                       ))}
                     </select>
                   </div>
@@ -810,14 +813,17 @@ export default function EmployeesPage() {
                           value={onboardForm.department} 
                           onChange={(e) => setOnboardForm({...onboardForm, department: e.target.value})} 
                           required
-                          className="w-full h-12 px-4 bg-background/50 border border-border rounded-xl focus:ring-emerald-500 focus:outline-none appearance-none"
+                          className={cn(
+                            "w-full h-12 px-4 bg-background/50 border border-border rounded-xl focus:ring-emerald-500 focus:outline-none appearance-none",
+                            onboardForm.department ? "text-foreground" : "text-muted-foreground/50"
+                          )}
                         >
                           <option value="" disabled>Select Department</option>
-                          <option value="Human Resources">Human Resources</option>
-                          <option value="Sales & CRM">Sales & CRM</option>
-                          <option value="Engineering & Field Operations">Engineering & Field Operations</option>
-                          <option value="Administration">Administration</option>
-                          <option value="Finance">Finance</option>
+                          <option value="Human Resources" className="text-foreground">Human Resources</option>
+                          <option value="Sales & CRM" className="text-foreground">Sales & CRM</option>
+                          <option value="Engineering & Field Operations" className="text-foreground">Engineering & Field Operations</option>
+                          <option value="Administration" className="text-foreground">Administration</option>
+                          <option value="Finance" className="text-foreground">Finance</option>
                         </select>
                       </div>
                     );
@@ -881,7 +887,7 @@ export default function EmployeesPage() {
 
                 <div className="space-y-2">
                   <Label className="text-xs font-bold uppercase tracking-widest opacity-70">Permanent Address</Label>
-                  <textarea value={onboardForm.address} onChange={(e) => setOnboardForm({...onboardForm, address: e.target.value})} className="w-full bg-background/50 border border-border rounded-xl p-4 text-sm min-h-[100px] focus:ring-emerald-500" placeholder="Full residential address..." />
+                  <textarea value={onboardForm.address} onChange={(e) => setOnboardForm({...onboardForm, address: e.target.value})} className="w-full bg-background/50 border border-border rounded-xl p-4 text-sm text-foreground placeholder:text-muted-foreground/45 min-h-[100px] focus:ring-emerald-500 focus:outline-none" placeholder="Full residential address..." />
                 </div>
 
                 <div className="border-t border-border/50 pt-6 space-y-4">

@@ -360,7 +360,7 @@ function QuotationsContent() {
   };
 
   const handleConvertQuotation = async (quote: any) => {
-    if (!token) return;
+    if (!token || submitting) return;
     
     // Check if quote is sent or accepted
     if (quote.status === 'DRAFT') {
@@ -402,7 +402,7 @@ function QuotationsContent() {
 
   const handleCreateQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!token || submitting) return;
     if (!formData.lead_id && !formData.client_id) {
       toast.error("Please select either a Lead or an Existing Client.");
       return;
@@ -1002,7 +1002,7 @@ function QuotationsContent() {
                                 </DropdownMenuItem>
                               )}
                               {(q.status === 'SENT' || q.status === 'ACCEPTED') && (
-                                 <DropdownMenuItem onClick={() => handleConvertQuotation(q)} className="hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm">
+                                 <DropdownMenuItem onClick={() => handleConvertQuotation(q)} className={cn("hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm", submitting && "opacity-50 pointer-events-none")}>
                                   <Banknote className="w-4 h-4" /> {q.client_id ? "Generate Project & Invoice" : "Convert Lead to Client & Project"}
                                 </DropdownMenuItem>
                               )}
@@ -1081,9 +1081,9 @@ function QuotationsContent() {
                       {selectedQuote.items?.map((item: any, i: number) => (
                         <tr key={i} className="hover:bg-accent/5 transition-colors">
                           <td className="px-4 py-3 text-muted-foreground text-center font-mono text-xs">{i + 1}</td>
-                          <td className="px-4 py-3 text-foreground/80 font-medium">{item.description}</td>
+                          <td className="px-4 py-3 text-foreground/80 font-medium whitespace-pre-line">{item.description}</td>
                           <td className="px-4 py-3 text-muted-foreground text-center">{item.quantity}</td>
-                          <td className="px-4 py-3 text-muted-foreground text-center">{item.uom || "PCS"}</td>
+                          <td className="px-4 py-3 text-muted-foreground text-center">{item.uom || "NOS"}</td>
                           <td className="px-4 py-3 text-muted-foreground text-right">₹{Number(item.unit_price).toLocaleString()}</td>
                           <td className="px-4 py-3 text-foreground font-bold text-right">₹{Number(item.total).toLocaleString()}</td>
                         </tr>
@@ -1104,7 +1104,28 @@ function QuotationsContent() {
                         <td colSpan={5} className="px-4 py-2 text-muted-foreground uppercase tracking-widest text-[10px]">Taxable Value</td>
                         <td className="px-4 py-2 text-foreground tabular-nums">₹{Math.max(0, Number(selectedQuote.subtotal) - Number(selectedQuote.discount)).toLocaleString()}</td>
                       </tr>
-                      {Number(selectedQuote.tax_amount) > 0 && (
+                      {Number(selectedQuote.cgst) > 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-2 text-muted-foreground uppercase tracking-widest text-[10px]">CGST (9%)</td>
+                          <td className="px-4 py-2 text-foreground tabular-nums">₹{Number(selectedQuote.cgst).toLocaleString()}</td>
+                        </tr>
+                      )}
+                      {Number(selectedQuote.sgst) > 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-2 text-muted-foreground uppercase tracking-widest text-[10px]">SGST (9%)</td>
+                          <td className="px-4 py-2 text-foreground tabular-nums">₹{Number(selectedQuote.sgst).toLocaleString()}</td>
+                        </tr>
+                      )}
+                      {Number(selectedQuote.igst) > 0 && (
+                        <tr>
+                          <td colSpan={5} className="px-4 py-2 text-muted-foreground uppercase tracking-widest text-[10px]">IGST (18%)</td>
+                          <td className="px-4 py-2 text-foreground tabular-nums">₹{Number(selectedQuote.igst).toLocaleString()}</td>
+                        </tr>
+                      )}
+                      {Number(selectedQuote.tax_amount) > 0 &&
+                        Number(selectedQuote.cgst) === 0 &&
+                        Number(selectedQuote.sgst) === 0 &&
+                        Number(selectedQuote.igst) === 0 && (
                         <tr>
                           <td colSpan={5} className="px-4 py-2 text-muted-foreground uppercase tracking-widest text-[10px]">GST (18%)</td>
                           <td className="px-4 py-2 text-foreground tabular-nums">₹{Number(selectedQuote.tax_amount).toLocaleString()}</td>
@@ -1253,7 +1274,7 @@ function QuotationsContent() {
               <thead>
                 <tr style={{ backgroundColor: '#0f172a', color: '#fff' }}>
                   <th style={{ padding: '8px 10px', textAlign: 'center', width: '8%', border: '1px solid #0f172a' }}>S.No</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'left', width: '47%', border: '1px solid #0f172a' }}>Description of Safety Audit / Service</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'left', width: '47%', border: '1px solid #0f172a' }}>Description</th>
                   <th style={{ padding: '8px 10px', textAlign: 'center', width: '10%', border: '1px solid #0f172a' }}>Qty</th>
                   <th style={{ padding: '8px 10px', textAlign: 'center', width: '10%', border: '1px solid #0f172a' }}>UOM</th>
                   <th style={{ padding: '8px 10px', textAlign: 'right', width: '12%', border: '1px solid #0f172a' }}>Rate (INR)</th>

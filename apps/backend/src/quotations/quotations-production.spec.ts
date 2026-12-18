@@ -4,7 +4,7 @@ jest.mock('uuid', () => ({
   v4: () => crypto.randomUUID(),
 }));
 
-import { ForbiddenException, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { ForbiddenException, UnauthorizedException, BadRequestException, ConflictException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -257,6 +257,12 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
         findFirst: jest.fn(async () => null),
       },
       notificationRule: {
+        findFirst: jest.fn(async () => null),
+      },
+      invoice: {
+        findUnique: jest.fn(async () => null),
+      },
+      project: {
         findFirst: jest.fn(async () => null),
       },
     };
@@ -563,6 +569,8 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
 
     expect(decodedText).toContain('For M/s Global Safety Solution:');
     expect(decodedText).toContain('Page 1 of 1');
+    expect(decodedText).toContain('Description');
+    expect(decodedText).not.toContain('Description of Safety Audit / Service');
     expect(decodedText).not.toContain('Competent Person');
     expect(decodedText).not.toContain('Er. Rahul Sharma');
     // ARUN THAKUR should only appear once (in Bill To Attn), never in signature section
@@ -576,7 +584,7 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
 
     const { buffer } = await quotationsService.getOrCreateQuotationPdf('quote-1');
     expect(buffer.toString('utf8')).not.toContain('STALE_OLD_CACHED_PDF');
-    expect(fs.existsSync(`${canonicalPath}.v2`)).toBe(true);
+    expect(fs.existsSync(`${canonicalPath}.v3`)).toBe(true);
 
     const parsedPdf = await PDFDocument.load(buffer);
     expect(parsedPdf.getPageCount()).toBe(1);
@@ -617,5 +625,16 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
     const { buffer } = await quotationsService.getOrCreateQuotationPdf(multiQuote.id);
     const parsedPdf = await PDFDocument.load(buffer);
     expect(parsedPdf.getPageCount()).toBe(2);
+  });
+
+  it('PHASE1-DUP: blocks quotation conversion when a project already exists for that quotation_id', async () => {
+    mockPrisma.project.findFirst.mockResolvedValueOnce({
+      id: 'proj-existing',
+      name: 'Project: GSS/QT/2026/001',
+    });
+
+    await expect(
+      quotationsService.convertToProjectAndInvoice('quote-1'),
+    ).rejects.toThrow(ConflictException);
   });
 });

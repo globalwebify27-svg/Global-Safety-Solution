@@ -166,7 +166,7 @@ export default function OperationsPage() {
 
   const handleSaveEditProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editProjectForm.id) return;
+    if (!editProjectForm.id || submitting) return;
     setSubmitting(true);
     try {
       const res = await fetch(`${API_BASE_URL}/projects/${editProjectForm.id}`, {
@@ -320,14 +320,18 @@ export default function OperationsPage() {
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!token || submitting) return;
     setSubmitting(true);
 
     try {
+      const payload = {
+        ...projectForm,
+        order_number: projectForm.order_number.trim(),
+      };
       const res = await fetch(`${API_BASE_URL}/projects`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(projectForm)
+        body: JSON.stringify(payload)
       });
 
       if (res.ok) {
@@ -336,7 +340,9 @@ export default function OperationsPage() {
         setProjectForm({ client_id: "", name: "", description: "", contract_value: "", order_number: "", order_date: "", status: "ONGOING" });
         fetchData();
       } else {
-        toast.error("Failed to create project.");
+        const err = await res.json().catch(() => ({}));
+        const errMsg = Array.isArray(err?.message) ? err.message.join(", ") : err?.message;
+        toast.error(errMsg || "Failed to create project.");
       }
     } catch (err) {
       console.error(err);
@@ -348,6 +354,7 @@ export default function OperationsPage() {
 
   const handleConvertQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!token || !selectedQuoteId) {
       toast.error("Please select an approved quotation.");
       return;
@@ -518,11 +525,14 @@ export default function OperationsPage() {
                     required
                     value={projectForm.client_id}
                     onChange={(e) => setProjectForm({...projectForm, client_id: e.target.value})}
-                    className="w-full h-11 px-4 bg-background border border-border rounded-xl text-foreground focus:ring-2 focus:ring-indigo-500 focus:outline-none appearance-none font-medium text-sm"
+                    className={cn(
+                      "w-full h-11 px-4 bg-background border border-border rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none appearance-none font-medium text-sm",
+                      projectForm.client_id ? "text-foreground" : "text-muted-foreground/50"
+                    )}
                   >
                     <option value="">Select Organization</option>
                     {clients.map((c: any) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
+                      <option key={c.id} value={c.id} className="text-foreground">{c.name}</option>
                     ))}
                   </select>
                 </div>
@@ -566,7 +576,10 @@ export default function OperationsPage() {
                     type="date"
                     value={projectForm.order_date}
                     onChange={(e) => setProjectForm({...projectForm, order_date: e.target.value})}
-                    className="h-11 bg-background border-border text-foreground font-medium rounded-xl"
+                    className={cn(
+                      "h-11 bg-background border-border font-medium rounded-xl",
+                      projectForm.order_date ? "text-foreground" : "text-muted-foreground/50"
+                    )}
                   />
                 </div>
 
@@ -576,7 +589,7 @@ export default function OperationsPage() {
                     placeholder="Outline the project goals and requirements..."
                     value={projectForm.description}
                     onChange={(e) => setProjectForm({...projectForm, description: e.target.value})}
-                    className="w-full p-4 bg-background border border-border rounded-xl text-foreground focus:ring-2 focus:ring-indigo-500 focus:outline-none min-h-[90px] resize-none font-medium text-sm"
+                    className="w-full p-4 bg-background border border-border rounded-xl text-foreground placeholder:text-muted-foreground/45 focus:ring-2 focus:ring-indigo-500 focus:outline-none min-h-[90px] resize-none font-medium text-sm"
                   />
                 </div>
 
@@ -963,7 +976,7 @@ export default function OperationsPage() {
             <div className="space-y-2">
               <Label>Description</Label>
               <textarea 
-                className="w-full bg-background border border-border rounded-xl p-3 text-sm min-h-[80px] focus:ring-2 focus:ring-indigo-500 text-foreground"
+                className="w-full bg-background border border-border rounded-xl p-3 text-sm min-h-[80px] focus:ring-2 focus:ring-indigo-500 focus:outline-none text-foreground placeholder:text-muted-foreground/45"
                 value={editProjectForm.description}
                 onChange={(e) => setEditProjectForm({...editProjectForm, description: e.target.value})}
                 placeholder="Project scope and details..."

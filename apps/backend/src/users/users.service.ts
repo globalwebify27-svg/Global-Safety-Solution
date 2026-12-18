@@ -136,14 +136,24 @@ export class UsersService {
         esi_number: data.esi_number || undefined,
         pf_applicable: data.pf_applicable !== undefined ? data.pf_applicable : undefined,
         pf_contribution_type: data.pf_contribution_type !== undefined ? data.pf_contribution_type : undefined,
-        pf_contribution_value: data.pf_contribution_value
-          ? new Prisma.Decimal(data.pf_contribution_value)
-          : (data.pf_contribution_value === null || data.pf_contribution_value === "" ? null : undefined),
+        pf_contribution_value:
+          data.pf_contribution_value !== undefined &&
+          data.pf_contribution_value !== null &&
+          data.pf_contribution_value !== ''
+            ? new Prisma.Decimal(data.pf_contribution_value)
+            : data.pf_contribution_value === null || data.pf_contribution_value === ''
+              ? null
+              : undefined,
         esi_applicable: data.esi_applicable !== undefined ? data.esi_applicable : undefined,
         esi_contribution_type: data.esi_contribution_type !== undefined ? data.esi_contribution_type : undefined,
-        esi_contribution_value: data.esi_contribution_value
-          ? new Prisma.Decimal(data.esi_contribution_value)
-          : (data.esi_contribution_value === null || data.esi_contribution_value === "" ? null : undefined),
+        esi_contribution_value:
+          data.esi_contribution_value !== undefined &&
+          data.esi_contribution_value !== null &&
+          data.esi_contribution_value !== ''
+            ? new Prisma.Decimal(data.esi_contribution_value)
+            : data.esi_contribution_value === null || data.esi_contribution_value === ''
+              ? null
+              : undefined,
         base_salary: data.base_salary !== undefined && data.base_salary !== ''
           ? new Prisma.Decimal(data.base_salary)
           : undefined,
@@ -207,12 +217,18 @@ export class UsersService {
         ...userData,
         employee_id: employeeId,
         base_salary: resolvedBaseSalary,
-        pf_contribution_value: pf_contribution_value
-          ? new Prisma.Decimal(pf_contribution_value)
-          : undefined,
-        esi_contribution_value: esi_contribution_value
-          ? new Prisma.Decimal(esi_contribution_value)
-          : undefined,
+        pf_contribution_value:
+          pf_contribution_value !== undefined &&
+          pf_contribution_value !== null &&
+          pf_contribution_value !== ''
+            ? new Prisma.Decimal(pf_contribution_value)
+            : undefined,
+        esi_contribution_value:
+          esi_contribution_value !== undefined &&
+          esi_contribution_value !== null &&
+          esi_contribution_value !== ''
+            ? new Prisma.Decimal(esi_contribution_value)
+            : undefined,
         join_date: data.join_date ? new Date(data.join_date) : new Date(),
         roles: role_id ? {
           create: {

@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   ForbiddenException,
   UnauthorizedException,
@@ -519,13 +520,23 @@ export class QuotationsService {
 
           if (!quotation) throw new NotFoundException('Quotation not found');
 
-          // Check if already converted
+          // Check if already converted (Invoice or Project)
           const existingInvoice = await tx.invoice.findUnique({
             where: { quotation_id: id },
           });
           if (existingInvoice) {
             throw new BadRequestException(
               'This quotation has already been converted to a Project and Invoice.',
+            );
+          }
+
+          const existingProject = await tx.project.findFirst({
+            where: { quotation_id: id },
+            select: { id: true, name: true },
+          });
+          if (existingProject) {
+            throw new ConflictException(
+              `A project ("${existingProject.name}") has already been created from quotation ${quotation.quote_number}.`,
             );
           }
 
@@ -947,6 +958,7 @@ export class QuotationsService {
     } catch (error: any) {
       if (
         error instanceof BadRequestException ||
+        error instanceof ConflictException ||
         error instanceof NotFoundException
       ) {
         throw error;
@@ -1338,7 +1350,7 @@ export class QuotationsService {
 
     const filename = this.sanitizePdfFilename(quotation.quote_number);
     const canonicalPath = this.getCanonicalQuotationPdfPath(quotation.id);
-    const versionMarkerPath = `${canonicalPath}.v2`;
+    const versionMarkerPath = `${canonicalPath}.v3`;
     const canonicalUrl = `/quotations/${quotation.id}/pdf`;
     const org = await this.getOrganizationProfile();
 
@@ -1367,7 +1379,7 @@ export class QuotationsService {
         fs.mkdirSync(dir, { recursive: true });
       }
       await fs.promises.writeFile(canonicalPath, buffer);
-      await fs.promises.writeFile(versionMarkerPath, 'v2');
+      await fs.promises.writeFile(versionMarkerPath, 'v3');
     } catch (writeErr: any) {
       console.warn('[QuotationPDF] Non-fatal disk cache write warning:', writeErr?.message);
     }
@@ -1594,7 +1606,7 @@ export class QuotationsService {
         doc.rect(40, y, 515, 22).fill(primaryColor);
         doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold');
         doc.text('S.No', 40, y + 7, { width: 35, align: 'center' });
-        doc.text('Description of Safety Audit / Service', 80, y + 7, { width: 230 });
+        doc.text('Description', 80, y + 7, { width: 230 });
         doc.text('Qty', 315, y + 7, { width: 35, align: 'center' });
         doc.text('UOM', 350, y + 7, { width: 40, align: 'center' });
         doc.text('Unit Price (INR)', 390, y + 7, { width: 80, align: 'right' });
