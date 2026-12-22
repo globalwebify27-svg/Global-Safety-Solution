@@ -21,7 +21,8 @@ import {
   User,
   Hash,
   Banknote,
-  Mail
+  Mail,
+  RefreshCw
 } from "lucide-react";
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
@@ -87,6 +88,8 @@ function QuotationsContent() {
 
   const [editMode, setEditMode] = useState(false);
   const [editQuoteId, setEditQuoteId] = useState<string | null>(null);
+  const [reviseSourceQuoteId, setReviseSourceQuoteId] = useState<string | null>(null);
+  const [reviseSourceQuoteNo, setReviseSourceQuoteNo] = useState<string | null>(null);
   const [orgSettings, setOrgSettings] = useState<{
     company_name?: string;
     address?: string;
@@ -118,20 +121,48 @@ function QuotationsContent() {
     return formData.discount_value || 0;
   };
 
-  const handleEditQuotation = (quote: any) => {
-    setEditMode(true);
-    setEditQuoteId(quote.id);
-    
-    // Determine the discount type and value from the quotation data
-    const totalItemsAmount = quote.items.reduce((acc: number, item: any) => acc + (Number(item.quantity) * Number(item.unit_price)), 0);
+  const buildSuggestedRevisedQuoteNumber = (originalQuoteNo: string) => {
+    const clean = (originalQuoteNo || "").trim();
+    if (!clean) return "";
+    const existingSet = new Set(quotations.map((q) => (q.quote_number || "").trim().toUpperCase()));
+
+    const makeCandidate = (revNum: number) => {
+      if (/\/REV\d*-QUOT\//i.test(clean)) {
+        return clean.replace(/\/REV\d*-QUOT\//i, `/REV${revNum}-QUOT/`);
+      }
+      if (/\/QUOT\//i.test(clean)) {
+        return clean.replace(/\/QUOT\//i, revNum === 1 ? `/REV-QUOT/` : `/REV${revNum}-QUOT/`);
+      }
+      const base = clean.replace(/-REV\d*$/i, "");
+      return `${base}-REV${revNum}`;
+    };
+
+    for (let rev = 1; rev <= 50; rev++) {
+      const candidate = makeCandidate(rev);
+      if (!existingSet.has(candidate.toUpperCase())) {
+        return candidate;
+      }
+    }
+    return "";
+  };
+
+  const mapQuoteToFormData = (
+    quote: any,
+    overrides?: { quote_number?: string; date?: string },
+  ) => {
+    const items = Array.isArray(quote.items) ? quote.items : [];
+    const totalItemsAmount = items.reduce(
+      (acc: number, item: any) => acc + Number(item.quantity) * Number(item.unit_price),
+      0,
+    );
     const savedDiscount = Number(quote.discount) || 0;
-    
+
     let discountType = "flat";
     let discountValue = savedDiscount;
-    
+
     if (savedDiscount > 0 && totalItemsAmount > 0) {
       const calculatedPct = Math.round((savedDiscount / totalItemsAmount) * 100);
-      if (Math.abs((totalItemsAmount * calculatedPct / 100) - savedDiscount) < 0.01) {
+      if (Math.abs((totalItemsAmount * calculatedPct) / 100 - savedDiscount) < 0.01) {
         discountType = "percent";
         discountValue = calculatedPct;
       }
@@ -152,7 +183,7 @@ function QuotationsContent() {
           additional_notes: quote.notes || "",
         };
 
-    setFormData({
+    return {
       lead_id: quote.lead_id || "",
       client_id: quote.client_id || "",
       notes: quote.notes || "",
@@ -160,16 +191,48 @@ function QuotationsContent() {
       apply_gst: applyGst,
       discount_type: discountType,
       discount_value: discountValue,
-      quote_number: quote.quote_number || "",
-      date: quote.date ? quote.date.split('T')[0] : "",
-      items: quote.items.map((item: any) => ({
-        description: item.description,
-        quantity: item.quantity,
-        unit_price: Number(item.unit_price),
-        uom: item.uom
-      })),
+      quote_number: overrides?.quote_number !== undefined ? overrides.quote_number : quote.quote_number || "",
+      date:
+        overrides?.date !== undefined
+          ? overrides.date
+          : quote.date
+            ? String(quote.date).split("T")[0]
+            : "",
+      items:
+        items.length > 0
+          ? items.map((item: any) => ({
+              description: item.description,
+              quantity: item.quantity,
+              unit_price: Number(item.unit_price),
+              uom: item.uom || "NOS",
+            }))
+          : [{ description: "", quantity: 1, unit_price: 0, uom: "NOS" }],
       terms_conditions: resolvedTerms,
-    });
+    };
+  };
+
+  const handleEditQuotation = (quote: any) => {
+    setReviseSourceQuoteId(null);
+    setReviseSourceQuoteNo(null);
+    setEditMode(true);
+    setEditQuoteId(quote.id);
+    setFormData(mapQuoteToFormData(quote));
+    setOpen(true);
+  };
+
+  const handleReviseQuotation = (quote: any) => {
+    setEditMode(false);
+    setEditQuoteId(null);
+    setReviseSourceQuoteId(quote.id);
+    setReviseSourceQuoteNo(quote.quote_number || null);
+    const todayIso = new Date().toISOString().split("T")[0];
+    const suggestedNo = buildSuggestedRevisedQuoteNumber(quote.quote_number || "");
+    setFormData(
+      mapQuoteToFormData(quote, {
+        quote_number: suggestedNo,
+        date: todayIso,
+      }),
+    );
     setOpen(true);
   };
 
@@ -423,9 +486,12 @@ function QuotationsContent() {
     };
 
     try {
-      const url = editMode 
-        ? `${API_BASE_URL}/quotations/${editQuoteId}` 
-        : `${API_BASE_URL}/quotations`;
+      const isRevising = Boolean(reviseSourceQuoteId);
+      const url = editMode
+        ? `${API_BASE_URL}/quotations/${editQuoteId}`
+        : isRevising
+          ? `${API_BASE_URL}/quotations/${reviseSourceQuoteId}/revise`
+          : `${API_BASE_URL}/quotations`;
       const method = editMode ? 'PATCH' : 'POST';
 
       const res = await fetch(url, {
@@ -441,13 +507,21 @@ function QuotationsContent() {
         setFormData(createInitialFormData());
         setEditMode(false);
         setEditQuoteId(null);
-        toast.success(editMode ? "Proposal updated successfully!" : "Quotation generated successfully!");
+        setReviseSourceQuoteId(null);
+        setReviseSourceQuoteNo(null);
+        toast.success(
+          editMode
+            ? "Proposal updated successfully!"
+            : isRevising
+              ? "Revised quotation created! Previous quotation marked as REVISED."
+              : "Quotation generated successfully!",
+        );
         fetchData();
       } else {
         const errData = await res.json().catch(() => ({}));
         const errMsg = errData.message 
           ? (Array.isArray(errData.message) ? errData.message.join(", ") : errData.message)
-          : (editMode ? "Failed to update quotation." : "Failed to generate quotation.");
+          : (editMode ? "Failed to update quotation." : isRevising ? "Failed to create revised quotation." : "Failed to generate quotation.");
         toast.error(errMsg);
       }
     } catch (e) {
@@ -462,6 +536,7 @@ function QuotationsContent() {
     switch (status) {
       case 'DRAFT': return 'bg-muted text-muted-foreground ring-border';
       case 'SENT': return 'bg-blue-500/10 text-blue-600 dark:text-blue-400 ring-blue-500/20';
+      case 'REVISED': return 'bg-amber-500/10 text-amber-600 dark:text-amber-400 ring-amber-500/20';
       case 'ACCEPTED': return 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 ring-emerald-500/20';
       case 'REJECTED': return 'bg-rose-500/10 text-rose-600 dark:text-rose-400 ring-rose-500/20';
       default: return 'bg-muted text-muted-foreground ring-border';
@@ -485,6 +560,8 @@ function QuotationsContent() {
               setFormData(createInitialFormData());
               setEditMode(false);
               setEditQuoteId(null);
+              setReviseSourceQuoteId(null);
+              setReviseSourceQuoteNo(null);
             }
           }}>
             <DialogTrigger render={<Button className="inline-flex items-center justify-center rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-xl shadow-emerald-500/20 px-8 h-12 transition-all active:scale-95 text-sm lg:text-base border-0" />}>
@@ -492,8 +569,18 @@ function QuotationsContent() {
             </DialogTrigger>
             <DialogContent className="sm:max-w-[800px] bg-card border-border text-foreground max-h-[90vh] overflow-y-auto rounded-[2rem]">
               <DialogHeader>
-                <DialogTitle className="text-2xl font-bold">{editMode ? "Edit Professional Proposal" : "Create Professional Quotation"}</DialogTitle>
-                <DialogDescription className="text-muted-foreground">Define scope, pricing, terms, and commercial discounts for the client.</DialogDescription>
+                <DialogTitle className="text-2xl font-bold">
+                  {editMode
+                    ? "Edit Professional Proposal"
+                    : reviseSourceQuoteId
+                      ? "Create Revised Quotation"
+                      : "Create Professional Quotation"}
+                </DialogTitle>
+                <DialogDescription className="text-muted-foreground">
+                  {reviseSourceQuoteId
+                    ? `Pre-filled from ${reviseSourceQuoteNo || "previous quotation"}. Adjust rates or terms and save as a new revision.`
+                    : "Define scope, pricing, terms, and commercial discounts for the client."}
+                </DialogDescription>
               </DialogHeader>
               <form onSubmit={handleCreateQuotation} className="space-y-6 mt-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -892,8 +979,8 @@ function QuotationsContent() {
                 <DialogFooter>
                   <Button type="submit" disabled={submitting} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold w-full h-12 shadow-xl shadow-emerald-500/20 rounded-xl border-0">
                     {submitting 
-                      ? (editMode ? "Updating Proposal..." : "Generating Proposal...") 
-                      : (editMode ? "Update & Save Proposal" : "Finalize & Send Quotation")}
+                      ? (editMode ? "Updating Proposal..." : reviseSourceQuoteId ? "Saving Revised Quotation..." : "Generating Proposal...") 
+                      : (editMode ? "Update & Save Proposal" : reviseSourceQuoteId ? "Save Revised Quotation" : "Finalize & Send Quotation")}
                   </Button>
                 </DialogFooter>
               </form>
@@ -983,9 +1070,16 @@ function QuotationsContent() {
                           </DropdownMenuItem>
                           {!isClient && (
                             <>
-                              <DropdownMenuItem onClick={() => handleSendProposal(q.id)} className="hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm transition-colors">
-                                <Mail className="w-4 h-4 text-blue-500" /> Send Proposal Email
-                              </DropdownMenuItem>
+                              {q.status !== 'REVISED' && (
+                                <DropdownMenuItem onClick={() => handleSendProposal(q.id)} className="hover:bg-blue-500/10 text-blue-600 dark:text-blue-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm transition-colors">
+                                  <Mail className="w-4 h-4 text-blue-500" /> Send Proposal Email
+                                </DropdownMenuItem>
+                              )}
+                              {(q.status === 'SENT' || q.status === 'REJECTED') && (
+                                <DropdownMenuItem onClick={() => handleReviseQuotation(q)} className="hover:bg-amber-500/10 text-amber-600 dark:text-amber-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm transition-colors">
+                                  <RefreshCw className="w-4 h-4 text-amber-500" /> Revise Quotation
+                                </DropdownMenuItem>
+                              )}
                               {(q.status === 'DRAFT' || q.status === 'SENT') && (
                                 <DropdownMenuItem onClick={() => handleEditQuotation(q)} className="hover:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 cursor-pointer flex items-center gap-3 py-3 rounded-xl font-bold text-sm">
                                   <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Edit Proposal

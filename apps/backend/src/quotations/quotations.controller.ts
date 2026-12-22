@@ -90,6 +90,12 @@ export class QuotationsController {
     return this.quotationsService.update(id, data);
   }
 
+  @Post(':id/revise')
+  @Permissions('MANAGE_QUOTATIONS')
+  revise(@Param('id') id: string, @Body() data: any) {
+    return this.quotationsService.reviseQuotation(id, data);
+  }
+
   @Post(':id/convert')
   @Permissions('MANAGE_QUOTATIONS')
   convert(@Param('id') id: string) {

@@ -151,8 +151,11 @@ function ProposalVerificationContent() {
   };
 
   const isAccepted = proposal?.status === "ACCEPTED";
+  const isRevised = proposal?.status === "REVISED";
   const isRejectedOrVoid =
-    proposal?.status === "REJECTED" || proposal?.status === "VOID";
+    proposal?.status === "REJECTED" ||
+    proposal?.status === "VOID" ||
+    isRevised;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4 flex flex-col items-center justify-center">
@@ -437,10 +440,12 @@ function ProposalVerificationContent() {
                     <AlertTriangle className="w-8 h-8 text-rose-400 shrink-0" />
                     <div>
                       <h3 className="text-base font-bold text-rose-300">
-                        Proposal Closed ({proposal.status})
+                        {isRevised ? "Quotation Superseded (REVISED)" : `Proposal Closed (${proposal.status})`}
                       </h3>
                       <p className="text-xs text-slate-300">
-                        This quotation can no longer be accepted online.
+                        {isRevised
+                          ? "This quotation has been revised and superseded by an updated proposal. Please use the latest revised quotation link."
+                          : "This quotation can no longer be accepted online."}
                       </p>
                     </div>
                   </div>

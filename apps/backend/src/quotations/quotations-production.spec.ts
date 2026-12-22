@@ -637,4 +637,76 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
       quotationsService.convertToProjectAndInvoice('quote-1'),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('PHASE2-01: revises a SENT quotation into a new DRAFT revision and marks original as REVISED', async () => {
+    const revised: any = await quotationsService.reviseQuotation('quote-1', {
+      quote_number: 'GSS/QT/2026/REV-001',
+      apply_gst: true,
+      discount: 0,
+      items: [
+        { description: 'Safety Audit & Pressure Vessel Testing', quantity: 1, unit_price: 8000, uom: 'NOS' },
+      ],
+    });
+
+    expect(revised.id).not.toBe('quote-1');
+    expect(revised.quote_number).toBe('GSS/QT/2026/REV-001');
+    expect(revised.status).toBe('DRAFT');
+    expect(Number(revised.subtotal)).toBe(8000);
+    expect(Number(revised.total_amount)).toBe(9440);
+
+    const original = quotationStore.get('quote-1');
+    expect(original.status).toBe('REVISED');
+
+    const pdf = await quotationsService.getOrCreateQuotationPdf(revised.id);
+    expect(pdf.buffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+  });
+
+  it('PHASE2-02: blocks acceptance, editing, sending, and conversion of a superseded REVISED quotation', async () => {
+    await quotationsService.reviseQuotation('quote-1', {
+      quote_number: 'GSS/QT/2026/REV-001',
+      apply_gst: true,
+      items: [
+        { description: 'Safety Audit & Pressure Vessel Testing', quantity: 1, unit_price: 8500, uom: 'NOS' },
+      ],
+    });
+
+    const token = quotationsService.generateProposalToken(
+      { id: 'quote-1', quote_number: 'GSS/QT/2026/001' },
+      'client@acme.test',
+    );
+
+    await expect(
+      quotationsService.acceptProposalWithToken('quote-1', token, 'Aarav'),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      quotationsService.update('quote-1', {
+        apply_gst: true,
+        items: [{ description: 'Tamper', quantity: 1, unit_price: 100, uom: 'NOS' }],
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      quotationsService.convertToProjectAndInvoice('quote-1'),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      quotationsService.sendQuotationProposal('quote-1'),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('PHASE2-03: blocks revising an ACCEPTED quotation', async () => {
+    quotationStore.set('quote-accepted', {
+      ...quotationStore.get('quote-1'),
+      id: 'quote-accepted',
+      quote_number: 'GSS/QT/2026/ACC',
+      status: 'ACCEPTED',
+    });
+
+    await expect(
+      quotationsService.reviseQuotation('quote-accepted', {
+        items: [{ description: 'Item', quantity: 1, unit_price: 500, uom: 'NOS' }],
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

@@ -146,8 +146,12 @@ export class QuotationsService {
     };
   }
 
-  async create(data: any) {
+  private async buildCreateQuotationPayload(data: any, txClient: any = this.prisma) {
     const { items, apply_gst, terms_conditions, ...quoteData } = data;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new BadRequestException('At least one quotation line item is required.');
+    }
 
     // Clean up empty strings for IDs to prevent Prisma UUID validation errors
     if (quoteData.lead_id === '') quoteData.lead_id = null;
@@ -164,8 +168,7 @@ export class QuotationsService {
     delete quoteData.quote_number;
 
     if (quoteNumber) {
-      // Check uniqueness of manually entered quote number
-      const existing = await this.prisma.quotation.findUnique({
+      const existing = await txClient.quotation.findUnique({
         where: { quote_number: quoteNumber }
       });
       if (existing) {
@@ -175,7 +178,7 @@ export class QuotationsService {
       // Auto-generate: GSS/QT/YYYY/SEQUENCE (Scoped to current year)
       const year = new Date().getFullYear();
       const prefix = `GSS/QT/${year}/`;
-      const latestQuote = await this.prisma.quotation.findFirst({
+      const latestQuote = await txClient.quotation.findFirst({
         where: {
           quote_number: {
             startsWith: prefix,
@@ -228,8 +231,7 @@ export class QuotationsService {
     // Auto-populate Authorized Representative if not provided
     if (!quoteData.authorized_rep_name) {
       if (quoteData.client_id) {
-        // Try Primary Contact from ClientContact
-        const primaryContact = await this.prisma.clientContact.findFirst({
+        const primaryContact = await txClient.clientContact.findFirst({
           where: { client_id: quoteData.client_id, is_primary: true },
         });
         if (primaryContact) {
@@ -238,8 +240,7 @@ export class QuotationsService {
           quoteData.authorized_rep_email = primaryContact.email || null;
           quoteData.authorized_rep_phone = primaryContact.phone || null;
         } else {
-          // Fallback to Client's contact_person
-          const client = await this.prisma.client.findUnique({ where: { id: quoteData.client_id } });
+          const client = await txClient.client.findUnique({ where: { id: quoteData.client_id } });
           if (client) {
             quoteData.authorized_rep_name = client.contact_person || client.name;
             quoteData.authorized_rep_designation = client.contact_designation || null;
@@ -248,7 +249,7 @@ export class QuotationsService {
           }
         }
       } else if (quoteData.lead_id) {
-        const lead = await this.prisma.lead.findUnique({ where: { id: quoteData.lead_id } });
+        const lead = await txClient.lead.findUnique({ where: { id: quoteData.lead_id } });
         if (lead) {
           quoteData.authorized_rep_name = lead.contact_person;
           quoteData.authorized_rep_email = lead.email || null;
@@ -257,12 +258,14 @@ export class QuotationsService {
       }
     }
 
-    const quotation = await this.prisma.quotation.create({
-      data: {
+    return {
+      totalAmount,
+      quoteNumber,
+      createData: {
         ...quoteData,
         quote_number: quoteNumber,
-        subtotal: subtotal,
-        discount: discount,
+        subtotal,
+        discount,
         total_amount: totalAmount,
         tax_amount: taxAmount,
         cgst,
@@ -279,9 +282,13 @@ export class QuotationsService {
           })),
         },
       },
-      include: { items: { orderBy: { sort_order: 'asc' } }, lead: true, client: true },
-    });
+    };
+  }
 
+  private async runPostQuotationCreateSideEffects(
+    quotation: { lead_id?: string | null; quote_number: string },
+    totalAmount: number,
+  ) {
     // Auto-update the Lead to PROPOSAL status and update expected_value
     if (quotation.lead_id) {
       try {
@@ -303,15 +310,77 @@ export class QuotationsService {
     try {
       await this.notificationsService.notifyAdmins(
         'New Quotation Created',
-        `Quotation ${quoteNumber} has been generated for ${totalAmount.toLocaleString()} INR.`,
+        `Quotation ${quotation.quote_number} has been generated for ${totalAmount.toLocaleString()} INR.`,
         'INFO',
         `/dashboard/quotations`,
       );
     } catch (err) {
       console.warn('[QuoteCreate] Failed to send admin notification:', err?.message);
     }
+  }
+
+  async create(data: any) {
+    const { createData, totalAmount } = await this.buildCreateQuotationPayload(data);
+
+    const quotation = await this.prisma.quotation.create({
+      data: createData,
+      include: { items: { orderBy: { sort_order: 'asc' } }, lead: true, client: true },
+    });
+
+    await this.runPostQuotationCreateSideEffects(quotation, totalAmount);
 
     return this.attachParsedTerms(quotation);
+  }
+
+  async reviseQuotation(sourceId: string, data: any) {
+    const source = await this.prisma.quotation.findUnique({
+      where: { id: sourceId },
+      include: { items: { orderBy: { sort_order: 'asc' } } },
+    });
+
+    if (!source) {
+      throw new NotFoundException('Original quotation not found.');
+    }
+
+    if (source.status === 'ACCEPTED' || source.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${source.quote_number} is marked ${source.status} and cannot be revised.`,
+      );
+    }
+
+    const revisionInput = {
+      ...data,
+      lead_id: data.lead_id !== undefined ? data.lead_id : source.lead_id,
+      client_id: data.client_id !== undefined ? data.client_id : source.client_id,
+      billing_address: data.billing_address !== undefined ? data.billing_address : source.billing_address,
+      authorized_rep_name: source.authorized_rep_name || undefined,
+      authorized_rep_designation: source.authorized_rep_designation || undefined,
+      authorized_rep_email: source.authorized_rep_email || undefined,
+      authorized_rep_phone: source.authorized_rep_phone || undefined,
+      status: 'DRAFT',
+    };
+
+    const { revisedQuotation, totalAmount } = await this.prisma.$transaction(
+      async (tx: any) => {
+        const built = await this.buildCreateQuotationPayload(revisionInput, tx);
+
+        await tx.quotation.update({
+          where: { id: sourceId },
+          data: { status: 'REVISED' },
+        });
+
+        const created = await tx.quotation.create({
+          data: built.createData,
+          include: { items: { orderBy: { sort_order: 'asc' } }, lead: true, client: true },
+        });
+
+        return { revisedQuotation: created, totalAmount: built.totalAmount };
+      },
+    );
+
+    await this.runPostQuotationCreateSideEffects(revisedQuotation, totalAmount);
+
+    return this.attachParsedTerms(revisedQuotation);
   }
 
   async quickQuote(leadId: string) {
@@ -388,8 +457,12 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
-    if (current.status === 'ACCEPTED') {
-      throw new BadRequestException('Accepted quotations are locked and cannot be modified.');
+    if (current.status === 'ACCEPTED' || current.status === 'REVISED') {
+      throw new BadRequestException(
+        current.status === 'REVISED'
+          ? 'Superseded (REVISED) quotations are locked and cannot be modified.'
+          : 'Accepted quotations are locked and cannot be modified.',
+      );
     }
 
     const { items, apply_gst, terms_conditions, ...quoteData } = data;
@@ -519,6 +592,16 @@ export class QuotationsService {
           });
 
           if (!quotation) throw new NotFoundException('Quotation not found');
+
+          if (
+            quotation.status === 'REVISED' ||
+            quotation.status === 'REJECTED' ||
+            quotation.status === 'VOID'
+          ) {
+            throw new BadRequestException(
+              `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be converted to a Project and Invoice.`,
+            );
+          }
 
           // Check if already converted (Invoice or Project)
           const existingInvoice = await tx.invoice.findUnique({
@@ -1135,6 +1218,12 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
+    if (quotation.status === 'REVISED' || quotation.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be sent.`,
+      );
+    }
+
     const org = await this.getOrganizationProfile();
     return this.sanitizePublicQuotation(quotation, org);
   }
@@ -1159,9 +1248,21 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
-    if (quotation.status === 'REJECTED' || quotation.status === 'VOID') {
+    if (quotation.status === 'REVISED' || quotation.status === 'VOID') {
       throw new BadRequestException(
-        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be accepted.`,
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be sent.`,
+      );
+    }
+
+    if (
+      quotation.status === 'REJECTED' ||
+      quotation.status === 'VOID' ||
+      quotation.status === 'REVISED'
+    ) {
+      throw new BadRequestException(
+        quotation.status === 'REVISED'
+          ? `Quotation ${quotation.quote_number} has been revised and superseded. Please refer to the latest revised quotation.`
+          : `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be accepted.`,
       );
     }
 
@@ -1230,6 +1331,12 @@ export class QuotationsService {
       throw new NotFoundException('Quotation not found.');
     }
 
+    if (quotation.status === 'REVISED' || quotation.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be sent.`,
+      );
+    }
+
     if (userPayload) {
       const userId = userPayload.userId || userPayload.id || userPayload.sub;
       if (userId) {
@@ -1268,6 +1375,12 @@ export class QuotationsService {
 
     if (!quotation) {
       throw new NotFoundException('Quotation not found.');
+    }
+
+    if (quotation.status === 'REVISED' || quotation.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be sent.`,
+      );
     }
 
     const emailTo = recipientEmail || quotation.client?.email || quotation.lead?.email;
@@ -1346,6 +1459,12 @@ export class QuotationsService {
 
     if (!quotation) {
       throw new NotFoundException('Quotation not found.');
+    }
+
+    if (quotation.status === 'REVISED' || quotation.status === 'VOID') {
+      throw new BadRequestException(
+        `Quotation ${quotation.quote_number} is marked ${quotation.status} and cannot be sent.`,
+      );
     }
 
     const filename = this.sanitizePdfFilename(quotation.quote_number);
