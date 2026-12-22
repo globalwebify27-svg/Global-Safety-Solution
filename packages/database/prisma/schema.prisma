@@ -224,6 +224,7 @@ model Client {
   credit_limit      Decimal?        @db.Decimal(15, 2)
   payment_terms     Int?
   contacts          ClientContact[]
+  addresses         ClientAddress[]
   assigned_staff    User?           @relation("ClientStaff", fields: [assigned_staff_id], references: [id])
   compliances       Compliance[]
   documents         Document[]
@@ -310,6 +311,24 @@ model ClientContact {
 
   @@index([client_id], map: "client_contacts_client_id_fkey")
   @@map("client_contacts")
+}
+
+model ClientAddress {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  client_id    String   @db.VarChar(36)
+  label        String?  @db.VarChar(100)
+  address_line String   @db.Text
+  city         String?  @db.VarChar(100)
+  state        String?  @db.VarChar(100)
+  country      String?  @db.VarChar(100)
+  pincode      String?  @db.VarChar(20)
+  is_primary   Boolean  @default(false)
+  created_at   DateTime @default(now()) @db.DateTime(6)
+  updated_at   DateTime @updatedAt @db.DateTime(6)
+  client       Client   @relation(fields: [client_id], references: [id], onDelete: Cascade)
+
+  @@index([client_id], map: "client_addresses_client_id_fkey")
+  @@map("client_addresses")
 }
 
 model Compliance {

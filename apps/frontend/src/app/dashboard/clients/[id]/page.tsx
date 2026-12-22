@@ -82,6 +82,7 @@ interface Client {
   is_active: boolean;
   created_at?: string;
   contacts?: { id: string; name: string; designation?: string; email?: string; phone?: string; }[];
+  addresses?: { id: string; label?: string; address_line: string; city?: string; state?: string; country?: string; pincode?: string; is_primary?: boolean; }[];
   compliances?: Compliance[];
   assigned_staff?: {
     id: string;
@@ -568,6 +569,34 @@ export default function ClientProfilePage({ params }: { params: Promise<{ id: st
                 </div>
               </div>
             </div>
+
+            {client.addresses && client.addresses.length > 0 && (
+              <div className="mt-8 pt-6 border-t border-border/60 space-y-4">
+                <label className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.2em] block">
+                  Registered Locations ({client.addresses.length})
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {client.addresses.map((addr) => (
+                    <div
+                      key={addr.id}
+                      className={`p-4 rounded-2xl bg-background border shadow-sm space-y-1.5 ${addr.is_primary ? "border-emerald-500/30 ring-1 ring-emerald-500/20" : "border-border"}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-foreground">{addr.label || "Site Address"}</span>
+                        {addr.is_primary && (
+                          <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded border border-emerald-500/20">
+                            Primary
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        {[addr.address_line, addr.city, addr.state, addr.pincode, addr.country].filter(Boolean).join(", ")}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="bg-card/40 backdrop-blur-md rounded-3xl border border-border p-8 shadow-sm">

@@ -1,27 +1,43 @@
+function addMonthsUtcClamped(year: number, monthIndex0: number, day: number, monthsToAdd: number): { year: number; monthIndex0: number; day: number } {
+  const totalMonths = year * 12 + monthIndex0 + monthsToAdd;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthIndex0 = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonthIndex0 + 1, 0)).getUTCDate();
+  return {
+    year: targetYear,
+    monthIndex0: targetMonthIndex0,
+    day: Math.min(day, lastDayOfTargetMonth),
+  };
+}
+
 export function computeExpiryDate(issueDateInput: Date | string, validityPeriod: string): Date {
-  const issueDate = new Date(issueDateInput);
-  if (isNaN(issueDate.getTime())) return new Date();
+  const issueDateStr = toIstDateString(issueDateInput) || getTodayIstDateString();
+  const [year, month1, day] = issueDateStr.split('-').map(Number);
+  const monthIndex0 = month1 - 1;
 
-  const expiryDate = new Date(issueDate);
-  const vp = (validityPeriod || '1y').trim();
+  const vp = (validityPeriod || '1y').trim().toLowerCase();
+  let monthsToAdd = 12;
 
-  if (vp === '1y' || vp === '1 year' || vp === '1 Year') {
-    expiryDate.setFullYear(expiryDate.getFullYear() + 1);
-  } else if (vp === '2y' || vp === '2 year' || vp === '2 Years') {
-    expiryDate.setFullYear(expiryDate.getFullYear() + 2);
-  } else if (vp === '3y' || vp === '3 year' || vp === '3 Years') {
-    expiryDate.setFullYear(expiryDate.getFullYear() + 3);
-  } else if (vp === '1/2y' || vp === '1/2 year' || vp === '6 Months' || vp === '6 months') {
-    expiryDate.setMonth(expiryDate.getMonth() + 6);
-  } else {
-    // Default 1 Year
-    expiryDate.setFullYear(expiryDate.getFullYear() + 1);
+  if (vp === '1y' || vp === '1 year' || vp === '1 years') {
+    monthsToAdd = 12;
+  } else if (vp === '2y' || vp === '2 year' || vp === '2 years') {
+    monthsToAdd = 24;
+  } else if (vp === '3y' || vp === '3 year' || vp === '3 years') {
+    monthsToAdd = 36;
+  } else if (
+    vp === '1/2y' ||
+    vp === '1/2 year' ||
+    vp === '0.5y' ||
+    vp === '6m' ||
+    vp === '6 month' ||
+    vp === '6 months'
+  ) {
+    monthsToAdd = 6;
   }
 
-  // Subtract 1 day: Issue Date + Validity Period - 1 Day
-  expiryDate.setDate(expiryDate.getDate() - 1);
-
-  return expiryDate;
+  const target = addMonthsUtcClamped(year, monthIndex0, day, monthsToAdd);
+  // Issue Date + Validity Period - 1 Day (stored as UTC midnight matching @db.Date)
+  return new Date(Date.UTC(target.year, target.monthIndex0, target.day - 1));
 }
 
 export type CertificateLifecycleStatus = 'ACTIVE' | 'EXPIRING' | 'EXPIRED';

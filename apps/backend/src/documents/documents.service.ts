@@ -7,7 +7,7 @@ import { LocalStorageService } from '../common/services/local-storage.service';
 import { TemplateEngineService } from '../email-management/template-engine.service';
 import { CertificatesService } from '../certificates/certificates.service';
 import { EditCertificateDto } from './dto/edit-certificate.dto';
-import { computeExpiryDate, computeCertificateStatus } from '../common/utils/date-utils';
+import { computeExpiryDate, computeCertificateStatus, toIstDateString } from '../common/utils/date-utils';
 import { parseCertificateMetadata } from './certificate-extractor.util';
 
 @Injectable()
@@ -349,15 +349,57 @@ export class DocumentsService {
         orderBy: { created_at: 'desc' },
       });
 
-      // 4. Query all certificates for reference number lookup
-      const allCertificates = await this.prisma.certificate.findMany({
-        select: { id: true, certificate_no: true, inspection_item_id: true, inspection_id: true }
-      });
-      const certLookupMap = new Map<string, string>();
-      for (const c of allCertificates) {
-        if (c.id && c.certificate_no) certLookupMap.set(c.id, c.certificate_no);
-        if (c.inspection_item_id && c.certificate_no) certLookupMap.set(c.inspection_item_id, c.certificate_no);
-        if (c.inspection_id && c.certificate_no) certLookupMap.set(c.inspection_id, c.certificate_no);
+      // 4. Query all certificates, templates, and compliances in parallel for fast template-name resolution
+      const [allCertificates, allTemplates, allCompliances] = await Promise.all([
+        this.prisma.certificate.findMany({
+          include: {
+            inspection_item: { select: { cert_template_id: true } },
+            inspection: {
+              select: {
+                client_id: true,
+                project_id: true,
+                work_order: { select: { project_id: true } },
+              },
+            },
+          },
+        }),
+        this.prisma.certificateTemplate?.findMany
+          ? this.prisma.certificateTemplate.findMany({
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([]),
+        this.prisma.compliance?.findMany
+          ? this.prisma.compliance.findMany({
+              select: { id: true, client_id: true, reference_number: true, compliance_type: true },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      const templateNameById = new Map<string, string>();
+      for (const tpl of allTemplates || []) {
+        if (tpl.id && tpl.name) templateNameById.set(tpl.id, tpl.name);
+      }
+
+      const certById = new Map<string, any>();
+      const certByNo = new Map<string, any>();
+      const certByFileUrl = new Map<string, any>();
+      for (const c of allCertificates || []) {
+        if (c.id) certById.set(c.id, c);
+        if (c.certificate_no) certByNo.set(c.certificate_no.trim().toLowerCase(), c);
+        if (c.pdf_url) certByFileUrl.set(c.pdf_url, c);
+        certByFileUrl.set(`/certificates/${c.id}/pdf`, c);
+      }
+
+      const complianceById = new Map<string, any>();
+      const complianceByClientRef = new Map<string, any>();
+      for (const comp of allCompliances || []) {
+        if (comp.id) complianceById.set(comp.id, comp);
+        if (comp.client_id && comp.reference_number) {
+          complianceByClientRef.set(
+            `${comp.client_id}::${comp.reference_number.trim().toLowerCase()}`,
+            comp,
+          );
+        }
       }
 
       // 5. Query all clients to preserve client metadata
@@ -463,9 +505,14 @@ export class DocumentsService {
           dueDateStr = dueDateObj.toISOString().split('T')[0];
         }
 
-        // Extract cert number from matching Certificate record, notes, or name
-        const certRec = await this.findMatchingCertificateRecord(doc);
-        let certNumber: string | null = certRec?.certificate_no || null;
+        // Extract cert number and matching Certificate record in-memory (no N+1 queries)
+        let certRec: any =
+          (doc.compliance_id ? certById.get(doc.compliance_id) : null) ||
+          certById.get(doc.id) ||
+          (doc.file_url ? certByFileUrl.get(doc.file_url) : null) ||
+          null;
+
+        let certNumber: string | null = certRec?.certificate_no || doc.certificate_number || null;
 
         if (!certNumber && doc.notes) {
           const match = doc.notes.match(/Certificate No\.\s*([A-Za-z0-9\/-]+)/i);
@@ -481,6 +528,45 @@ export class DocumentsService {
           const match = doc.name.match(/GSS\/[A-Za-z0-9\/-]+/i);
           if (match) certNumber = match[0];
         }
+
+        if (!certRec && certNumber) {
+          certRec = certByNo.get(certNumber.trim().toLowerCase()) || null;
+        }
+
+        // Resolve actual Certificate Template name selected during generation
+        let templateId: string | null = null;
+        if (certRec?.metadata) {
+          try {
+            const parsedMeta = JSON.parse(certRec.metadata);
+            if (parsedMeta?.template_id) {
+              templateId = String(parsedMeta.template_id);
+            }
+          } catch {
+            // Ignore malformed metadata JSON
+          }
+        }
+        if (!templateId && certRec?.inspection_item?.cert_template_id) {
+          templateId = String(certRec.inspection_item.cert_template_id);
+        }
+
+        const templateNameFromCatalog = templateId ? templateNameById.get(templateId) || null : null;
+        const matchedCompliance =
+          (doc.compliance_id ? complianceById.get(doc.compliance_id) : null) ||
+          (doc.client_id && certNumber
+            ? complianceByClientRef.get(`${doc.client_id}::${certNumber.trim().toLowerCase()}`)
+            : null);
+
+        const isGenericLabel = (val?: string | null) => {
+          const normalized = (val || '').trim().toLowerCase();
+          return !normalized || normalized === 'safety certificate' || normalized === 'safety compliance';
+        };
+
+        const resolvedTemplateName =
+          templateNameFromCatalog ||
+          (!isGenericLabel(doc.certificate_type) ? doc.certificate_type : null) ||
+          (!isGenericLabel(matchedCompliance?.compliance_type) ? matchedCompliance?.compliance_type : null) ||
+          doc.certificate_type ||
+          'Safety Certificate';
 
         let resolvedClientId = doc.client_id;
         if (!resolvedClientId && certRec?.inspection?.client_id) {
@@ -514,7 +600,10 @@ export class DocumentsService {
           certificate_id: doc.id,
           name: doc.name,
           certificate_number: certNumber || 'GSS-CERT-' + doc.id.substring(0, 6).toUpperCase(),
-          certificate_type: 'Safety Certificate',
+          certificate_type: resolvedTemplateName,
+          template_id: templateId,
+          template_name: resolvedTemplateName,
+          validity_period: certRec?.validity_period || null,
           client_id: targetClientId,
           client_name: clientName,
           project_id: targetProjectKey,
@@ -1853,39 +1942,60 @@ export class DocumentsService {
       let newTestDate = doc.test_date;
       let newExpiryDate = doc.expiry_date;
 
+      const oldIssueStr = toIstDateString(doc.test_date || certRecord?.issue_date);
+      const oldExpiryStr = toIstDateString(doc.expiry_date || certRecord?.expiry_date);
+      const oldValidity = (certRecord?.validity_period || '').trim();
+
       if (dto.issue_date) {
-        const parsedIssue = new Date(dto.issue_date);
+        const parsedIssueStr = toIstDateString(dto.issue_date);
+        const parsedIssue = parsedIssueStr
+          ? new Date(`${parsedIssueStr}T00:00:00.000Z`)
+          : new Date(dto.issue_date);
         if (!isNaN(parsedIssue.getTime())) {
-          if (!doc.test_date || doc.test_date.toISOString().split('T')[0] !== parsedIssue.toISOString().split('T')[0]) {
+          const nextIssueStr = toIstDateString(parsedIssue);
+          if (!oldIssueStr || oldIssueStr !== nextIssueStr) {
             changes['issue_date'] = {
-              old: doc.test_date ? doc.test_date.toISOString().split('T')[0] : null,
-              new: dto.issue_date
+              old: oldIssueStr,
+              new: nextIssueStr || dto.issue_date,
             };
-            newTestDate = parsedIssue;
           }
+          newTestDate = parsedIssue;
         }
       }
 
-      if (dto.validity_period || dto.issue_date) {
-        const effectiveIssue = newTestDate || new Date();
-        const period = dto.validity_period || (certRecord?.validity_period || '1 Year');
-        const calculatedExpiry = computeExpiryDate(effectiveIssue, period);
-        if (calculatedExpiry) {
-          newExpiryDate = calculatedExpiry;
-        }
-      }
+      const nextIssueStr = toIstDateString(newTestDate);
+      const issueChanged = Boolean(dto.issue_date && nextIssueStr && nextIssueStr !== oldIssueStr);
+      const validityChanged = Boolean(
+        dto.validity_period && dto.validity_period.trim() !== oldValidity,
+      );
+      const dtoExpiryStr = dto.expiry_date ? toIstDateString(dto.expiry_date) : null;
+      const expiryMatchesOld = Boolean(dtoExpiryStr && oldExpiryStr && dtoExpiryStr === oldExpiryStr);
 
-      if (dto.expiry_date) {
-        const parsedExpiry = new Date(dto.expiry_date);
+      if (
+        dto.recalculate_expiry === true ||
+        ((issueChanged || validityChanged) && (!dtoExpiryStr || expiryMatchesOld))
+      ) {
+        const effectiveIssue = newTestDate || certRecord?.issue_date || new Date();
+        const period = dto.validity_period || oldValidity || '1 Year';
+        newExpiryDate = computeExpiryDate(effectiveIssue, period);
+      } else if (dto.expiry_date) {
+        const parsedExpiry = dtoExpiryStr
+          ? new Date(`${dtoExpiryStr}T00:00:00.000Z`)
+          : new Date(dto.expiry_date);
         if (!isNaN(parsedExpiry.getTime())) {
           newExpiryDate = parsedExpiry;
         }
+      } else if (dto.validity_period || dto.issue_date) {
+        const effectiveIssue = newTestDate || certRecord?.issue_date || new Date();
+        const period = dto.validity_period || oldValidity || '1 Year';
+        newExpiryDate = computeExpiryDate(effectiveIssue, period);
       }
 
-      if (newExpiryDate && (!doc.expiry_date || doc.expiry_date.toISOString().split('T')[0] !== newExpiryDate.toISOString().split('T')[0])) {
+      const nextExpiryStr = toIstDateString(newExpiryDate);
+      if (newExpiryDate && (!oldExpiryStr || oldExpiryStr !== nextExpiryStr)) {
         changes['expiry_date'] = {
-          old: doc.expiry_date ? doc.expiry_date.toISOString().split('T')[0] : null,
-          new: newExpiryDate.toISOString().split('T')[0]
+          old: oldExpiryStr,
+          new: nextExpiryStr,
         };
       }
 
@@ -1984,6 +2094,33 @@ export class DocumentsService {
                 data: itemData
               });
             }
+          }
+        }
+
+        // 3.5 Sync linked Compliance record so Expiry Monitor & Reminders stay consistent
+        if (this.prisma.compliance && (doc.compliance_id || (doc.client_id && (certRecord?.certificate_no || doc.certificate_number || dto.certificate_number)))) {
+          const oldCertNo = certRecord?.certificate_no || doc.certificate_number;
+          let targetCompliance: any = null;
+          if (doc.compliance_id) {
+            targetCompliance = await tx.compliance.findUnique({ where: { id: doc.compliance_id } });
+          } else if (doc.client_id && oldCertNo) {
+            targetCompliance = await tx.compliance.findFirst({
+              where: { client_id: doc.client_id, reference_number: oldCertNo },
+            });
+          }
+          if (targetCompliance) {
+            const compStatus = newExpiryDate
+              ? computeCertificateStatus(newExpiryDate, doc.notification_lead_days ?? 30).status
+              : targetCompliance.status;
+            await tx.compliance.update({
+              where: { id: targetCompliance.id },
+              data: {
+                ...(dto.certificate_number ? { reference_number: dto.certificate_number } : {}),
+                ...(newTestDate ? { issue_date: newTestDate } : {}),
+                ...(newExpiryDate ? { expiry_date: newExpiryDate } : {}),
+                status: compStatus,
+              },
+            });
           }
         }
 

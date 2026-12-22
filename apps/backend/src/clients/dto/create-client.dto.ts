@@ -59,4 +59,8 @@ export class CreateClientDto {
   @IsOptional()
   @IsArray()
   contacts?: any[];
+
+  @IsOptional()
+  @IsArray()
+  addresses?: any[];
 }

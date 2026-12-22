@@ -584,7 +584,7 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
 
     const { buffer } = await quotationsService.getOrCreateQuotationPdf('quote-1');
     expect(buffer.toString('utf8')).not.toContain('STALE_OLD_CACHED_PDF');
-    expect(fs.existsSync(`${canonicalPath}.v3`)).toBe(true);
+    expect(fs.existsSync(`${canonicalPath}.v4`)).toBe(true);
 
     const parsedPdf = await PDFDocument.load(buffer);
     expect(parsedPdf.getPageCount()).toBe(1);
@@ -708,5 +708,81 @@ describe('Quotations PDF, Vault Healing, and Secure Proposal Token Workflow', ()
         items: [{ description: 'Item', quantity: 1, unit_price: 500, uom: 'NOS' }],
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('PHASE1-QUOT-01: renders Bill To company name then address before Attn/Email/Phone and renders dynamic bank details below signature', async () => {
+    systemSettingStore.set('bank_account_holder', {
+      key: 'bank_account_holder',
+      value: 'GLOBAL SAFETY SOLUTION',
+      updated_at: new Date(),
+    });
+    systemSettingStore.set('bank_name', {
+      key: 'bank_name',
+      value: 'INDUSIND BANK',
+      updated_at: new Date(),
+    });
+    systemSettingStore.set('bank_branch', {
+      key: 'bank_branch',
+      value: 'RANCHI',
+      updated_at: new Date(),
+    });
+    systemSettingStore.set('bank_account_number', {
+      key: 'bank_account_number',
+      value: '201002019018',
+      updated_at: new Date(),
+    });
+    systemSettingStore.set('bank_ifsc_code', {
+      key: 'bank_ifsc_code',
+      value: 'INDB0000030',
+      updated_at: new Date(),
+    });
+
+    const { buffer } = await quotationsService.getOrCreateQuotationPdf('quote-1');
+    const parsedPdf = await PDFDocument.load(buffer);
+    expect(parsedPdf.getPageCount()).toBe(1);
+
+    const rawStr = buffer.toString('latin1');
+    const streamMatches = [...rawStr.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)];
+    let decodedText = '';
+    for (const m of streamMatches) {
+      let chunk = '';
+      try {
+        chunk = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
+      } catch {
+        continue;
+      }
+      const tjLines = chunk
+        .split(/\r?\n/)
+        .filter((line) => line.includes('TJ'))
+        .map((line) =>
+          [...line.matchAll(/<([0-9a-fA-F]+)>/g)]
+            .map(([, hex]) => Buffer.from(hex, 'hex').toString('latin1'))
+            .join(''),
+        )
+        .join('\n');
+      decodedText += `${tjLines}\n`;
+    }
+
+    const billToIdx = decodedText.indexOf('Bill To (Client / Lead):');
+    const nameIdx = decodedText.indexOf('Acme Industrial Ltd', billToIdx);
+    const addrIdx = decodedText.indexOf('Address: Ranchi Industrial Estate', billToIdx);
+    const attnIdx = decodedText.indexOf('Attn: Aarav Verma', billToIdx);
+    const emailIdx = decodedText.indexOf('Email: client@acme.test', billToIdx);
+    const phoneIdx = decodedText.indexOf('Phone: 9999999999', billToIdx);
+
+    expect(billToIdx).toBeGreaterThan(-1);
+    expect(nameIdx).toBeGreaterThan(billToIdx);
+    expect(addrIdx).toBeGreaterThan(nameIdx);
+    expect(attnIdx).toBeGreaterThan(addrIdx);
+    expect(emailIdx).toBeGreaterThan(attnIdx);
+    expect(phoneIdx).toBeGreaterThan(emailIdx);
+
+    const signOffIdx = decodedText.indexOf('For M/s Global Safety Solution:');
+    const bankHeadingIdx = decodedText.indexOf('Bank Account Details:');
+    expect(signOffIdx).toBeGreaterThan(-1);
+    expect(bankHeadingIdx).toBeGreaterThan(signOffIdx);
+    expect(decodedText).toContain('INDUSIND BANK, RANCHI');
+    expect(decodedText).toContain('201002019018');
+    expect(decodedText).toContain('INDB0000030');
   });
 });

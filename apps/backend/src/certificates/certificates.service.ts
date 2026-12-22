@@ -9,7 +9,7 @@ import {
   UpdateCertificateTemplateDto,
 } from './dto/create-template.dto';
 
-import { computeExpiryDate } from '../common/utils/date-utils';
+import { computeExpiryDate, computeCertificateStatus, toIstDateString } from '../common/utils/date-utils';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -526,17 +526,74 @@ export class CertificatesService {
 
 
   async update(id: string, updateCertificateDto: UpdateCertificateDto) {
-    const { metadata, ...rest } = updateCertificateDto;
-    const metadataStr = metadata && typeof metadata === 'object'
-      ? JSON.stringify(metadata)
-      : metadata;
-    return this.prisma.certificate.update({
+    const existing = await this.prisma.certificate.findUnique({
+      where: { id },
+      include: {
+        inspection: {
+          include: { client: true, work_order: true },
+        },
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException(`Certificate with ID ${id} not found`);
+    }
+
+    const { metadata, issue_date, validity_period, expiry_date, ...rest } =
+      updateCertificateDto as any;
+    const metadataStr =
+      metadata && typeof metadata === 'object' ? JSON.stringify(metadata) : metadata;
+
+    const nextIssueDate = issue_date
+      ? new Date(`${toIstDateString(issue_date) || issue_date}T00:00:00.000Z`)
+      : existing.issue_date;
+    const nextValidityPeriod = validity_period || existing.validity_period;
+    const shouldRecomputeExpiry = Boolean(
+      (issue_date || validity_period) && !expiry_date,
+    );
+    const nextExpiryDate = shouldRecomputeExpiry
+      ? computeExpiryDate(nextIssueDate, nextValidityPeriod)
+      : expiry_date
+        ? new Date(`${toIstDateString(expiry_date) || expiry_date}T00:00:00.000Z`)
+        : existing.expiry_date;
+
+    const updated = await this.prisma.certificate.update({
       where: { id },
       data: {
         ...rest,
-        metadata: metadataStr as string,
+        ...(issue_date ? { issue_date: nextIssueDate } : {}),
+        ...(validity_period ? { validity_period: nextValidityPeriod } : {}),
+        ...(shouldRecomputeExpiry || expiry_date ? { expiry_date: nextExpiryDate } : {}),
+        ...(metadataStr !== undefined ? { metadata: metadataStr as string } : {}),
+      },
+      include: {
+        inspection: {
+          include: { client: true, work_order: true },
+        },
       },
     });
+
+    if (shouldRecomputeExpiry || issue_date || expiry_date) {
+      await this.syncCertificateToVault(updated).catch(() => {});
+      if (this.prisma.compliance && updated.inspection?.client_id && updated.certificate_no) {
+        const compStatus = computeCertificateStatus(updated.expiry_date, 30).status;
+        await this.prisma.compliance
+          .updateMany({
+            where: {
+              client_id: updated.inspection.client_id,
+              reference_number: updated.certificate_no,
+            },
+            data: {
+              issue_date: updated.issue_date,
+              expiry_date: updated.expiry_date,
+              status: compStatus,
+            },
+          })
+          .catch(() => {});
+      }
+      await this.regeneratePdfFromSnapshot(updated.id).catch(() => {});
+    }
+
+    return updated;
   }
 
   async remove(id: string) {

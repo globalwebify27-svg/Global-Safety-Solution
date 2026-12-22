@@ -52,6 +52,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { computeExpiryDateString, normalizeValidityLabel } from "@/lib/date-utils";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -90,6 +91,9 @@ interface VaultCertificateItem {
   name: string;
   certificate_number: string;
   certificate_type: string;
+  template_id?: string | null;
+  template_name?: string | null;
+  validity_period?: string | null;
   client_id: string;
   client_name: string;
   project_id: string;
@@ -185,6 +189,7 @@ export default function DocumentVaultPage() {
     reason: ""
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [recalculateExpiry, setRecalculateExpiry] = useState(false);
   const [editCertFieldValues, setEditCertFieldValues] = useState<Record<string, string>>({});
 
   const [auditHistoryOpen, setAuditHistoryOpen] = useState(false);
@@ -295,13 +300,16 @@ export default function DocumentVaultPage() {
   const handleOpenEditCert = async (certItem: any) => {
     setEditingCertDoc(certItem);
     setEditCertFieldValues({});
+    setRecalculateExpiry(false);
+    const initialIssueDate = certItem.issue_date || (certItem.test_date ? certItem.test_date.split('T')[0] : (certItem.created_at ? certItem.created_at.split('T')[0] : ""));
+    const initialValidity = normalizeValidityLabel(certItem.validity_period || "1 Year");
     setEditForm({
       name: certItem.name || "",
       certificate_number: certItem.certificate_number || certItem.certificate_no || "",
       cert_competency_no: certItem.cert_competency_no || "",
-      issue_date: certItem.issue_date || (certItem.test_date ? certItem.test_date.split('T')[0] : (certItem.created_at ? certItem.created_at.split('T')[0] : "")),
+      issue_date: initialIssueDate,
       expiry_date: certItem.expiry_date || "",
-      validity_period: certItem.validity_period || "1 Year",
+      validity_period: initialValidity,
       notes: certItem.notes || "",
       reason: ""
     });
@@ -321,13 +329,16 @@ export default function DocumentVaultPage() {
           } catch (e) {}
         }
         setEditingCertDoc(fullDoc);
+        const loadedIssue = fullDoc.certificate?.issue_date ? fullDoc.certificate.issue_date.split('T')[0] : (fullDoc.test_date ? fullDoc.test_date.split('T')[0] : "");
+        const loadedExpiry = fullDoc.certificate?.expiry_date ? fullDoc.certificate.expiry_date.split('T')[0] : (fullDoc.expiry_date ? fullDoc.expiry_date.split('T')[0] : "");
+        const loadedValidity = normalizeValidityLabel(fullDoc.certificate?.validity_period || fullDoc.validity_period || "1 Year");
         setEditForm({
           name: fullDoc.name || "",
           certificate_number: fullDoc.certificate?.certificate_no || fullDoc.certificate_number || "",
           cert_competency_no: fullDoc.certificate?.inspection_item?.cert_competency_no || fullDoc.cert_competency_no || "",
-          issue_date: fullDoc.certificate?.issue_date ? fullDoc.certificate.issue_date.split('T')[0] : (fullDoc.test_date ? fullDoc.test_date.split('T')[0] : ""),
-          expiry_date: fullDoc.certificate?.expiry_date ? fullDoc.certificate.expiry_date.split('T')[0] : (fullDoc.expiry_date ? fullDoc.expiry_date.split('T')[0] : ""),
-          validity_period: fullDoc.certificate?.validity_period || fullDoc.validity_period || "1 Year",
+          issue_date: loadedIssue,
+          expiry_date: loadedExpiry,
+          validity_period: loadedValidity,
           notes: fullDoc.notes || "",
           reason: ""
         });
@@ -345,6 +356,7 @@ export default function DocumentVaultPage() {
       setSavingEdit(true);
       const payload = {
         ...editForm,
+        recalculate_expiry: recalculateExpiry,
         metadata: {
           field_values: editCertFieldValues
         }
@@ -1378,7 +1390,7 @@ export default function DocumentVaultPage() {
                                                         {cert.certificate_number}
                                                       </span>
                                                       <span className="text-[10px] font-medium text-muted-foreground">
-                                                        {cert.certificate_type}
+                                                        {cert.template_name || cert.certificate_type}
                                                       </span>
                                                     </div>
                                                   </div>
@@ -1646,7 +1658,7 @@ export default function DocumentVaultPage() {
                     {renderStatusBadge(selectedPreviewCert.status)}
                   </div>
                   <p className="text-xs font-bold text-blue-600 dark:text-blue-400 uppercase tracking-widest">
-                    {selectedPreviewCert.certificate_number} • {selectedPreviewCert.certificate_type}
+                    {selectedPreviewCert.certificate_number} • {selectedPreviewCert.template_name || selectedPreviewCert.certificate_type}
                   </p>
                 </div>
               </div>
@@ -1914,7 +1926,14 @@ export default function DocumentVaultPage() {
                   <Input
                     type="date"
                     value={editForm.issue_date}
-                    onChange={(e) => setEditForm({ ...editForm, issue_date: e.target.value })}
+                    onChange={(e) => {
+                      const nextIssue = e.target.value;
+                      const nextExpiry = nextIssue
+                        ? computeExpiryDateString(nextIssue, editForm.validity_period)
+                        : editForm.expiry_date;
+                      setRecalculateExpiry(true);
+                      setEditForm({ ...editForm, issue_date: nextIssue, expiry_date: nextExpiry });
+                    }}
                     className="h-10 text-xs bg-background border-border"
                   />
                 </div>
@@ -1923,7 +1942,14 @@ export default function DocumentVaultPage() {
                   <Label className="text-xs font-bold">Validity Period</Label>
                   <select
                     value={editForm.validity_period}
-                    onChange={(e) => setEditForm({ ...editForm, validity_period: e.target.value })}
+                    onChange={(e) => {
+                      const nextValidity = e.target.value;
+                      const nextExpiry = editForm.issue_date
+                        ? computeExpiryDateString(editForm.issue_date, nextValidity)
+                        : editForm.expiry_date;
+                      setRecalculateExpiry(true);
+                      setEditForm({ ...editForm, validity_period: nextValidity, expiry_date: nextExpiry });
+                    }}
                     className="w-full h-10 px-3 bg-background border border-border rounded-xl text-xs font-semibold"
                   >
                     <option value="1 Year">1 Year</option>
@@ -1938,7 +1964,10 @@ export default function DocumentVaultPage() {
                   <Input
                     type="date"
                     value={editForm.expiry_date}
-                    onChange={(e) => setEditForm({ ...editForm, expiry_date: e.target.value })}
+                    onChange={(e) => {
+                      setRecalculateExpiry(false);
+                      setEditForm({ ...editForm, expiry_date: e.target.value });
+                    }}
                     className="h-10 text-xs bg-background border-border font-bold text-rose-600 dark:text-rose-400"
                   />
                 </div>

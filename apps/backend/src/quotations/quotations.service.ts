@@ -97,6 +97,11 @@ export class QuotationsService {
     website: string;
     phone: string;
     email: string;
+    bankAccountHolder: string;
+    bankName: string;
+    bankBranch: string;
+    bankAccountNumber: string;
+    bankIfscCode: string;
     updatedAtMs: number;
   }> {
     const keys = [
@@ -108,6 +113,11 @@ export class QuotationsService {
       'company_email',
       'phone',
       'email',
+      'bank_account_holder',
+      'bank_name',
+      'bank_branch',
+      'bank_account_number',
+      'bank_ifsc_code',
     ];
 
     const rows = this.prisma.systemSetting?.findMany
@@ -142,6 +152,11 @@ export class QuotationsService {
       website: map['website'] || branding?.website || '',
       phone: map['company_phone'] || map['phone'] || branding?.phone || '',
       email: map['company_email'] || map['email'] || '',
+      bankAccountHolder: map['bank_account_holder'] || '',
+      bankName: map['bank_name'] || '',
+      bankBranch: map['bank_branch'] || '',
+      bankAccountNumber: map['bank_account_number'] || '',
+      bankIfscCode: map['bank_ifsc_code'] || '',
       updatedAtMs: maxUpdatedMs,
     };
   }
@@ -1469,7 +1484,7 @@ export class QuotationsService {
 
     const filename = this.sanitizePdfFilename(quotation.quote_number);
     const canonicalPath = this.getCanonicalQuotationPdfPath(quotation.id);
-    const versionMarkerPath = `${canonicalPath}.v3`;
+    const versionMarkerPath = `${canonicalPath}.v4`;
     const canonicalUrl = `/quotations/${quotation.id}/pdf`;
     const org = await this.getOrganizationProfile();
 
@@ -1498,7 +1513,7 @@ export class QuotationsService {
         fs.mkdirSync(dir, { recursive: true });
       }
       await fs.promises.writeFile(canonicalPath, buffer);
-      await fs.promises.writeFile(versionMarkerPath, 'v3');
+      await fs.promises.writeFile(versionMarkerPath, 'v4');
     } catch (writeErr: any) {
       console.warn('[QuotationPDF] Non-fatal disk cache write warning:', writeErr?.message);
     }
@@ -1558,6 +1573,11 @@ export class QuotationsService {
       website: string;
       phone: string;
       email: string;
+      bankAccountHolder?: string;
+      bankName?: string;
+      bankBranch?: string;
+      bankAccountNumber?: string;
+      bankIfscCode?: string;
       updatedAtMs?: number;
     },
   ): Promise<Buffer> {
@@ -1687,7 +1707,11 @@ export class QuotationsService {
 
       // Metadata Layout (Side-by-side Columns)
       const clientName = quotation.client?.name || quotation.lead?.company_name || 'N/A';
-      const contactPerson = quotation.client?.contact_person || quotation.lead?.contact_person || 'N/A';
+      const contactPerson =
+        quotation.authorized_rep_name ||
+        quotation.client?.contact_person ||
+        quotation.lead?.contact_person ||
+        'N/A';
       const email = quotation.client?.email || quotation.lead?.email || 'N/A';
       const phone = quotation.client?.phone || quotation.lead?.phone || 'N/A';
       const address = quotation.billing_address || quotation.client?.billing_address || 'N/A';
@@ -1707,16 +1731,36 @@ export class QuotationsService {
         leftEndY += 13;
       }
 
-      // Right Column: Client / Lead Details
+      // Right Column: Client / Lead Details (Company Name -> Address -> Remaining Details)
+      const rightColWidth = 250;
       doc.fontSize(9.5).font('Helvetica-Bold').fillColor(primaryColor).text('Bill To (Client / Lead):', 300, metadataY);
-      doc.fontSize(9).font('Helvetica-Bold').fillColor(goldColor).text(clientName, 300, metadataY + 15);
+      let rightCursorY = metadataY + 15;
+
+      doc.fontSize(9).font('Helvetica-Bold').fillColor(goldColor);
+      const clientNameHeight = doc.heightOfString(clientName, { width: rightColWidth });
+      doc.text(clientName, 300, rightCursorY, { width: rightColWidth });
+      rightCursorY += clientNameHeight + 2;
+
       doc.fontSize(8.5).font('Helvetica').fillColor('#334155');
-      doc.text(`Attn: ${contactPerson}`, 300, metadataY + 28);
-      doc.text(`Email: ${email}`, 300, metadataY + 40);
-      doc.text(`Phone: ${phone}`, 300, metadataY + 52);
-      doc.text(`Address: ${address}`, 300, metadataY + 64, { width: 250 });
-      const addressHeight = doc.heightOfString(`Address: ${address}`, { width: 250 });
-      const rightEndY = metadataY + 64 + addressHeight;
+      const addressLine = `Address: ${address}`;
+      const addressHeight = doc.heightOfString(addressLine, { width: rightColWidth });
+      doc.text(addressLine, 300, rightCursorY, { width: rightColWidth });
+      rightCursorY += addressHeight + 2;
+
+      const attnLine = `Attn: ${contactPerson}`;
+      const attnHeight = doc.heightOfString(attnLine, { width: rightColWidth });
+      doc.text(attnLine, 300, rightCursorY, { width: rightColWidth });
+      rightCursorY += attnHeight + 2;
+
+      const emailLine = `Email: ${email}`;
+      const emailHeight = doc.heightOfString(emailLine, { width: rightColWidth });
+      doc.text(emailLine, 300, rightCursorY, { width: rightColWidth });
+      rightCursorY += emailHeight + 2;
+
+      const phoneLine = `Phone: ${phone}`;
+      const phoneHeight = doc.heightOfString(phoneLine, { width: rightColWidth });
+      doc.text(phoneLine, 300, rightCursorY, { width: rightColWidth });
+      const rightEndY = rightCursorY + phoneHeight;
 
       const tableStartY = Math.max(leftEndY, rightEndY) + 25;
 
@@ -1878,8 +1922,38 @@ export class QuotationsService {
         measuredTermsHeight = doc.heightOfString(legacyNotesText || quotation.notes, { width: 280 }) + 40;
       }
 
+      // Prepare Bank Account Details rows (sourced dynamically from Organization Settings)
+      const bankRows: Array<{ label: string; value: string }> = [];
+      if (org.bankAccountHolder) {
+        bankRows.push({ label: 'A/c Holder', value: org.bankAccountHolder });
+      }
+      if (org.bankName) {
+        const bankDisplay = org.bankBranch ? `${org.bankName}, ${org.bankBranch}` : org.bankName;
+        bankRows.push({ label: 'Bank Name', value: bankDisplay });
+      } else if (org.bankBranch) {
+        bankRows.push({ label: 'Branch', value: org.bankBranch });
+      }
+      if (org.bankAccountNumber) {
+        bankRows.push({ label: 'A/c No.', value: org.bankAccountNumber });
+      }
+      if (org.bankIfscCode) {
+        bankRows.push({ label: 'IFSC Code', value: org.bankIfscCode });
+      }
+
+      const bankColWidth = 195;
+      let measuredBankHeight = 0;
+      if (bankRows.length > 0) {
+        measuredBankHeight += 20; // Heading + divider + top padding
+        doc.font('Helvetica').fontSize(7.5);
+        for (const br of bankRows) {
+          const lineText = `${br.label}: ${br.value}`;
+          measuredBankHeight += doc.heightOfString(lineText, { width: bankColWidth }) + 2.5;
+        }
+      }
+
       const sigHeight = 80;
-      const blockSpaceNeeded = Math.max(measuredTermsHeight, sigHeight);
+      const rightColSpaceNeeded = sigHeight + (measuredBankHeight > 0 ? measuredBankHeight + 6 : 0);
+      const blockSpaceNeeded = Math.max(measuredTermsHeight, rightColSpaceNeeded);
 
       if (currentY + 15 + blockSpaceNeeded > maxY) {
         doc.addPage();
@@ -1933,6 +2007,22 @@ export class QuotationsService {
 
       if (stampSigBuffer) {
         doc.image(stampSigBuffer, 360, sigY + 15, { width: 140, height: 60 });
+      }
+
+      // Bank Account Details directly below authorized signature & stamp
+      if (bankRows.length > 0) {
+        let bankY = sigY + 82;
+        doc.moveTo(360, bankY).lineTo(555, bankY).lineWidth(0.5).stroke(borderGrey);
+        bankY += 6;
+        doc.font('Helvetica-Bold').fontSize(8).fillColor(primaryColor).text('Bank Account Details:', 360, bankY, { width: bankColWidth });
+        bankY += 11;
+        for (const br of bankRows) {
+          const lineText = `${br.label}: ${br.value}`;
+          doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#1e293b').text(`${br.label}: `, 360, bankY, { continued: true, width: bankColWidth });
+          doc.font('Helvetica').fillColor('#334155').text(br.value, { width: bankColWidth });
+          const lineH = doc.heightOfString(lineText, { width: bankColWidth });
+          bankY += lineH + 2.5;
+        }
       }
 
       // Add page numbers and borders dynamically to all pages

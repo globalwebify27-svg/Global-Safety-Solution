@@ -39,6 +39,18 @@ export class UpdateCertificateDto {
   pdf_url?: string;
 
   @IsOptional()
+  @IsDateString()
+  issue_date?: string;
+
+  @IsOptional()
+  @IsString()
+  validity_period?: string;
+
+  @IsOptional()
+  @IsDateString()
+  expiry_date?: string;
+
+  @IsOptional()
   @IsObject()
   metadata?: any;
 }

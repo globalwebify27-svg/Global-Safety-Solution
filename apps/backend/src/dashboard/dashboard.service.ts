@@ -215,7 +215,7 @@ export class DashboardService {
           this.prisma.task.count({
             where: {
               assigned_to: user.id,
-              status: { not: 'COMPLETED' },
+              status: { notIn: ['DONE', 'COMPLETED'] },
             },
           }),
           this.prisma.attendance.count({
@@ -294,7 +294,7 @@ export class DashboardService {
       this.prisma.task.count({
         where: {
           assigned_to: user.id,
-          status: { not: 'COMPLETED' },
+          status: { notIn: ['DONE', 'COMPLETED'] },
         },
       }),
       this.prisma.attendance.count({

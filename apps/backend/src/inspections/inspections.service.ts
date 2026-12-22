@@ -504,8 +504,8 @@ export class InspectionsService {
                   } else {
                     cycleDays = 365;
                   }
-                }
-                if (dataObj.expiry_date) {
+                  expiryDate = computeExpiryDate(new Date(), validityPeriod);
+                } else if (dataObj.expiry_date) {
                   const testDate = new Date(dataObj.expiry_date);
                   if (!isNaN(testDate.getTime())) {
                     expiryDate = testDate;

@@ -95,6 +95,11 @@ function QuotationsContent() {
     address?: string;
     gst_number?: string;
     website?: string;
+    bank_account_holder?: string;
+    bank_name?: string;
+    bank_branch?: string;
+    bank_account_number?: string;
+    bank_ifsc_code?: string;
   }>({});
 
   const createInitialFormData = () => ({
@@ -635,7 +640,39 @@ function QuotationsContent() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label className="text-foreground/80">Billing Address</Label>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <Label className="text-foreground/80">Billing Address</Label>
+                    {(() => {
+                      const selectedClient = clients.find(c => c.id === formData.client_id);
+                      const savedAddresses = Array.isArray(selectedClient?.addresses) ? selectedClient.addresses : [];
+                      if (savedAddresses.length <= 1) return null;
+                      return (
+                        <select
+                          className="bg-background border border-border rounded-lg h-8 px-2.5 text-xs text-foreground"
+                          value=""
+                          onChange={(e) => {
+                            const chosen = savedAddresses.find((a: any) => a.id === e.target.value);
+                            if (!chosen) return;
+                            const formatted = [
+                              chosen.address_line,
+                              chosen.city,
+                              chosen.state,
+                              chosen.country,
+                              chosen.pincode,
+                            ].filter(Boolean).join(", ");
+                            setFormData({ ...formData, billing_address: formatted });
+                          }}
+                        >
+                          <option value="">Switch saved client address...</option>
+                          {savedAddresses.map((a: any) => (
+                            <option key={a.id} value={a.id}>
+                              {a.label || "Address"}{a.is_primary ? " (Primary)" : ""} - {[a.address_line, a.city].filter(Boolean).join(", ")}
+                            </option>
+                          ))}
+                        </select>
+                      );
+                    })()}
+                  </div>
                   <textarea 
                     placeholder="Enter client billing address..."
                     className="w-full bg-background border border-border rounded-xl p-3 text-sm focus:ring-2 focus:ring-emerald-500 text-foreground min-h-[80px]"
@@ -1149,12 +1186,12 @@ function QuotationsContent() {
                   <div className="space-y-2 text-right">
                     <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest">Recipient</p>
                     <div className="text-sm font-bold text-foreground">{selectedQuote.lead?.company_name || selectedQuote.client?.name}</div>
+                    {(selectedQuote.billing_address || selectedQuote.client?.billing_address) && (
+                      <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line">{selectedQuote.billing_address || selectedQuote.client?.billing_address}</p>
+                    )}
                     <p className="text-xs text-muted-foreground leading-relaxed">{selectedQuote.authorized_rep_name || selectedQuote.lead?.contact_person || "—"}</p>
                     {selectedQuote.authorized_rep_designation && (
                       <p className="text-xs text-muted-foreground">{selectedQuote.authorized_rep_designation}</p>
-                    )}
-                    {selectedQuote.billing_address && (
-                      <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-line mt-1">{selectedQuote.billing_address}</p>
                     )}
                   </div>
                 </div>
@@ -1353,10 +1390,10 @@ function QuotationsContent() {
                     <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#0f172a', textTransform: 'uppercase', marginBottom: '8px', borderBottom: '1px solid #e2e8f0', paddingBottom: '3px' }}>Bill To (Client / Lead)</div>
                     <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#b8860b' }}>{selectedQuote.lead?.company_name || selectedQuote.client?.name}</div>
                     <div style={{ fontSize: '11px', color: '#334155', marginTop: '4px', lineHeight: '1.5' }}>
+                      <strong>Address:</strong> {selectedQuote.billing_address || selectedQuote.client?.billing_address || 'N/A'}<br/>
                       <strong>Attn:</strong> {selectedQuote.authorized_rep_name || selectedQuote.lead?.contact_person || 'Authorized Representative'}<br/>
                       <strong>Email:</strong> {selectedQuote.client?.email || selectedQuote.lead?.email || 'N/A'}<br/>
-                      <strong>Phone:</strong> {selectedQuote.client?.phone || selectedQuote.lead?.phone || 'N/A'}<br/>
-                      <strong>Address:</strong> {selectedQuote.billing_address || selectedQuote.client?.billing_address || 'N/A'}
+                      <strong>Phone:</strong> {selectedQuote.client?.phone || selectedQuote.lead?.phone || 'N/A'}
                     </div>
                   </td>
                 </tr>
@@ -1455,6 +1492,16 @@ function QuotationsContent() {
                     <div style={{ height: '70px', margin: '5px 0', textAlign: 'center' }}>
                       <img src="/default-stamp-signature.png" alt="Stamp and Signature" style={{ height: '65px', objectFit: 'contain', display: 'inline-block' }} />
                     </div>
+
+                    {(orgSettings.bank_account_holder || orgSettings.bank_name || orgSettings.bank_account_number || orgSettings.bank_ifsc_code) && (
+                      <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #e2e8f0', textAlign: 'left', fontSize: '10px', color: '#334155', lineHeight: '1.5', display: 'inline-block', width: '220px' }}>
+                        <div style={{ fontWeight: 'bold', color: '#0f172a', marginBottom: '3px' }}>Bank Account Details:</div>
+                        {orgSettings.bank_account_holder && <div><strong>A/c Holder:</strong> {orgSettings.bank_account_holder}</div>}
+                        {orgSettings.bank_name && <div><strong>Bank Name:</strong> {orgSettings.bank_name}{orgSettings.bank_branch ? `, ${orgSettings.bank_branch}` : ''}</div>}
+                        {orgSettings.bank_account_number && <div><strong>A/c No.:</strong> {orgSettings.bank_account_number}</div>}
+                        {orgSettings.bank_ifsc_code && <div><strong>IFSC Code:</strong> {orgSettings.bank_ifsc_code}</div>}
+                      </div>
+                    )}
                   </td>
                 </tr>
               </tbody>

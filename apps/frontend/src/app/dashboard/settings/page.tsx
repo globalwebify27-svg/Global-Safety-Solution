@@ -67,7 +67,12 @@ export default function SettingsPage() {
     payslipJurisdiction: "",
     address: "",
     website: "",
-    defaultLicenseNo: ""
+    defaultLicenseNo: "",
+    bankAccountHolder: "",
+    bankName: "",
+    bankBranch: "",
+    bankAccountNumber: "",
+    bankIfscCode: ""
   });
 
   const [whatsappForm, setWhatsappForm] = useState({
@@ -144,7 +149,12 @@ export default function SettingsPage() {
           payslipJurisdiction: data.payslip_jurisdiction || "",
           address: data.address || "",
           website: data.website || "",
-          defaultLicenseNo: data.default_license_no || ""
+          defaultLicenseNo: data.default_license_no || "",
+          bankAccountHolder: data.bank_account_holder || "",
+          bankName: data.bank_name || "",
+          bankBranch: data.bank_branch || "",
+          bankAccountNumber: data.bank_account_number || "",
+          bankIfscCode: data.bank_ifsc_code || ""
         });
         setWhatsappForm({
           enabled: data.whatsapp_enabled === "true",
@@ -257,7 +267,12 @@ export default function SettingsPage() {
           payslip_jurisdiction: orgForm.payslipJurisdiction,
           address: orgForm.address,
           website: orgForm.website,
-          default_license_no: orgForm.defaultLicenseNo
+          default_license_no: orgForm.defaultLicenseNo,
+          bank_account_holder: orgForm.bankAccountHolder,
+          bank_name: orgForm.bankName,
+          bank_branch: orgForm.bankBranch,
+          bank_account_number: orgForm.bankAccountNumber,
+          bank_ifsc_code: orgForm.bankIfscCode
         })
       });
 
@@ -768,6 +783,35 @@ export default function SettingsPage() {
                 <div className="space-y-2">
                   <Label className="text-muted-foreground">Payslip Jurisdiction</Label>
                   <Input value={orgForm.payslipJurisdiction || ""} onChange={(e) => setOrgForm({...orgForm, payslipJurisdiction: e.target.value})} placeholder="e.g. Ranchi (leave blank for applicable company)" className="bg-background border-border h-11 text-foreground" />
+                </div>
+              </div>
+
+              <div className="pt-6 border-t border-border/60 space-y-4">
+                <div className="space-y-1">
+                  <h4 className="text-base font-bold text-foreground">Company Bank Account Details</h4>
+                  <p className="text-xs text-muted-foreground font-medium">Displayed dynamically below the authorized signature on Quotation PDFs.</p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className="space-y-2">
+                    <Label className="text-muted-foreground">Account Holder Name</Label>
+                    <Input value={orgForm.bankAccountHolder || ""} onChange={(e) => setOrgForm({...orgForm, bankAccountHolder: e.target.value})} placeholder="e.g. GLOBAL SAFETY SOLUTION" className="bg-background border-border h-11 text-foreground" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-muted-foreground">Bank Name</Label>
+                    <Input value={orgForm.bankName || ""} onChange={(e) => setOrgForm({...orgForm, bankName: e.target.value})} placeholder="e.g. INDUSIND BANK" className="bg-background border-border h-11 text-foreground" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-muted-foreground">Branch</Label>
+                    <Input value={orgForm.bankBranch || ""} onChange={(e) => setOrgForm({...orgForm, bankBranch: e.target.value})} placeholder="e.g. RANCHI" className="bg-background border-border h-11 text-foreground" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-muted-foreground">Account Number</Label>
+                    <Input value={orgForm.bankAccountNumber || ""} onChange={(e) => setOrgForm({...orgForm, bankAccountNumber: e.target.value})} placeholder="e.g. 201002019018" className="bg-background border-border h-11 text-foreground font-mono" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-muted-foreground">IFSC Code</Label>
+                    <Input value={orgForm.bankIfscCode || ""} onChange={(e) => setOrgForm({...orgForm, bankIfscCode: e.target.value})} placeholder="e.g. INDB0000030" className="bg-background border-border h-11 text-foreground font-mono uppercase" />
+                  </div>
                 </div>
               </div>
 

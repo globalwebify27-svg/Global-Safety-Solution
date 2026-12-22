@@ -1,4 +1,4 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsOptional, IsString } from 'class-validator';
 
 export class EditCertificateDto {
   @IsOptional()
@@ -36,6 +36,10 @@ export class EditCertificateDto {
   @IsOptional()
   @IsString()
   reason?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  recalculate_expiry?: boolean;
 
   @IsOptional()
   metadata?: any;

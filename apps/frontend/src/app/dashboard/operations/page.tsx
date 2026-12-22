@@ -57,10 +57,12 @@ const PIPELINE_STAGES = [
 interface Task {
   id: string;
   title: string;
+  description?: string | null;
   status: string;
   priority: string;
-  assignee?: { name: string };
-  due_date?: string;
+  assigned_to?: string | null;
+  assignee?: { id?: string; name: string };
+  due_date?: string | null;
 }
 
 interface ProjectActivity {
@@ -93,6 +95,13 @@ interface Project {
 export default function OperationsPage() {
   const router = useRouter();
   const token = useAuthStore((state) => state.token);
+  const user = useAuthStore((state) => state.user);
+
+  const isSuperAdmin =
+    user?.email === "admin@globalsafety.com" ||
+    user?.email === "amrvbloggers@gmail.com" ||
+    user?.role === "SUPER_ADMIN" ||
+    Boolean(user?.roles?.some((ur: any) => ur.role?.name === "SUPER_ADMIN"));
 
   const renderDescription = (desc?: string | null, fallback?: string) => {
     if (!desc || !desc.trim()) {
@@ -130,6 +139,20 @@ export default function OperationsPage() {
   const [openDeleteProjectDialog, setOpenDeleteProjectDialog] = useState(false);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [openEditTaskDialog, setOpenEditTaskDialog] = useState(false);
+  const [openDeleteTaskDialog, setOpenDeleteTaskDialog] = useState(false);
+  const [deletingTask, setDeletingTask] = useState<Task | null>(null);
+  const [deletingTaskSubmitting, setDeletingTaskSubmitting] = useState(false);
+  const [editTaskForm, setEditTaskForm] = useState({
+    id: "",
+    title: "",
+    description: "",
+    assigned_to: "",
+    priority: "MEDIUM",
+    due_date: "",
+    status: "TODO",
+  });
 
   const [editProjectForm, setEditProjectForm] = useState({
     id: "",
@@ -436,7 +459,7 @@ export default function OperationsPage() {
     if (!token) return;
     const nextStatus = currentStatus === 'DONE' ? 'TODO' : 'DONE';
     try {
-      const res = await fetch(`${API_BASE_URL}/tasks/${taskId}`, {
+      const res = await fetch(`${API_BASE_URL}/tasks/${taskId}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ status: nextStatus })
@@ -444,9 +467,86 @@ export default function OperationsPage() {
       if (res.ok) {
         toast.success(`Task marked as ${nextStatus === 'DONE' ? 'completed' : 'pending'}!`);
         fetchData();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        toast.error(err?.message || "Failed to update task status.");
       }
     } catch (err) {
       console.error(err);
+      toast.error("Failed to update task status.");
+    }
+  };
+
+  const handleOpenEditTask = (task: Task) => {
+    if (!isSuperAdmin) return;
+    setEditTaskForm({
+      id: task.id,
+      title: task.title || "",
+      description: task.description || "",
+      assigned_to: task.assigned_to || task.assignee?.id || "",
+      priority: task.priority || "MEDIUM",
+      due_date: task.due_date ? new Date(task.due_date).toISOString().split("T")[0] : "",
+      status: task.status || "TODO",
+    });
+    setOpenEditTaskDialog(true);
+  };
+
+  const handleSaveEditTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !isSuperAdmin || !editTaskForm.id || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/tasks/${editTaskForm.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: editTaskForm.title.trim(),
+          description: editTaskForm.description.trim() || null,
+          assigned_to: editTaskForm.assigned_to || null,
+          priority: editTaskForm.priority,
+          status: editTaskForm.status,
+          due_date: editTaskForm.due_date ? new Date(editTaskForm.due_date).toISOString() : null,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.message || "Failed to update task.");
+      }
+      toast.success("Task updated successfully!");
+      setOpenEditTaskDialog(false);
+      fetchData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update task.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteTask = async () => {
+    if (!token || !isSuperAdmin || !deletingTask || deletingTaskSubmitting) return;
+    setDeletingTaskSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/tasks/${deletingTask.id}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.message || "Failed to delete task.");
+      }
+      toast.success("Task deleted successfully!");
+      setOpenDeleteTaskDialog(false);
+      setDeletingTask(null);
+      fetchData();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete task.");
+    } finally {
+      setDeletingTaskSubmitting(false);
     }
   };
 
@@ -799,7 +899,7 @@ export default function OperationsPage() {
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-2">
                                   <span className={cn("px-2 py-0.5 rounded text-[10px] font-black uppercase ring-1 shadow-sm", 
                                     task.status === 'DONE' ? 'bg-emerald-500/10 text-emerald-500 ring-emerald-500/20' : 'bg-muted text-muted-foreground ring-border'
                                   )}>
@@ -810,9 +910,35 @@ export default function OperationsPage() {
                                     size="icon" 
                                     onClick={() => handleToggleTaskStatus(task.id, task.status)}
                                     className="h-8 w-8 rounded-xl"
+                                    title={task.status === 'DONE' ? 'Mark as Pending' : 'Mark as Done'}
                                   >
                                     <CheckCircle2 className={cn("w-4 h-4", task.status === 'DONE' ? "text-emerald-500" : "text-muted-foreground")} />
                                   </Button>
+                                  {isSuperAdmin && (
+                                    <>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => handleOpenEditTask(task)}
+                                        className="h-8 w-8 rounded-xl text-indigo-500 hover:bg-indigo-500/10"
+                                        title="Edit / Reassign Task"
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </Button>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        onClick={() => {
+                                          setDeletingTask(task);
+                                          setOpenDeleteTaskDialog(true);
+                                        }}
+                                        className="h-8 w-8 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                                        title="Delete Task"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </Button>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             ))}
@@ -1080,6 +1206,153 @@ export default function OperationsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Edit / Reassign Task Modal (SUPER_ADMIN only) */}
+      {isSuperAdmin && (
+        <Dialog open={openEditTaskDialog} onOpenChange={setOpenEditTaskDialog}>
+          <DialogContent className="sm:max-w-[550px] bg-card border-border text-foreground shadow-2xl rounded-[2rem]">
+            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-500 to-purple-600" />
+            <DialogHeader>
+              <DialogTitle className="text-xl font-bold flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
+                <Pencil className="w-5 h-5" /> Edit & Reassign Task
+              </DialogTitle>
+              <DialogDescription className="text-muted-foreground">
+                Modify task details or reassign this task to another employee without creating duplicates.
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleSaveEditTask} className="space-y-4 mt-4">
+              <div className="space-y-2">
+                <Label>Task Title *</Label>
+                <Input
+                  required
+                  value={editTaskForm.title}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, title: e.target.value })}
+                  className="bg-background border-border text-foreground rounded-xl"
+                  placeholder="e.g. On-site sensor calibration"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Description</Label>
+                <textarea
+                  value={editTaskForm.description}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, description: e.target.value })}
+                  className="w-full bg-background border border-border rounded-xl p-3 text-sm min-h-[75px] focus:ring-2 focus:ring-indigo-500 focus:outline-none text-foreground"
+                  placeholder="Optional task notes or location details..."
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Assigned Employee</Label>
+                  <select
+                    value={editTaskForm.assigned_to}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, assigned_to: e.target.value })}
+                    className="w-full h-10 px-3 bg-background border border-border rounded-xl text-foreground text-sm font-medium"
+                  >
+                    <option value="">Unassigned</option>
+                    {users.map((u: any) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({u.employee_id || 'Staff'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label>Priority</Label>
+                  <select
+                    value={editTaskForm.priority}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, priority: e.target.value })}
+                    className="w-full h-10 px-3 bg-background border border-border rounded-xl text-foreground text-sm font-medium"
+                  >
+                    <option value="LOW">LOW</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="HIGH">HIGH</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label>Due Date</Label>
+                  <Input
+                    type="date"
+                    value={editTaskForm.due_date}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, due_date: e.target.value })}
+                    className="bg-background border-border text-foreground rounded-xl"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Status</Label>
+                  <select
+                    value={editTaskForm.status}
+                    onChange={(e) => setEditTaskForm({ ...editTaskForm, status: e.target.value })}
+                    className="w-full h-10 px-3 bg-background border border-border rounded-xl text-foreground text-sm font-medium"
+                  >
+                    <option value="TODO">TODO</option>
+                    <option value="IN_PROGRESS">IN_PROGRESS</option>
+                    <option value="DONE">DONE</option>
+                  </select>
+                </div>
+              </div>
+              <DialogFooter className="pt-4 border-t border-border flex gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setOpenEditTaskDialog(false)}
+                  className="rounded-xl h-11 font-bold"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={submitting}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold h-11 rounded-xl border-0"
+                >
+                  {submitting ? "Saving..." : "Save Changes"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Delete Task Confirmation Dialog (SUPER_ADMIN only) */}
+      {isSuperAdmin && (
+        <Dialog open={openDeleteTaskDialog} onOpenChange={setOpenDeleteTaskDialog}>
+          <DialogContent className="sm:max-w-[450px] bg-card border-border text-foreground rounded-[2rem]">
+            <DialogHeader>
+              <DialogTitle className="text-2xl font-bold flex items-center gap-3 text-rose-500">
+                <Trash2 className="w-6 h-6" /> Delete Task?
+              </DialogTitle>
+              <DialogDescription className="text-muted-foreground text-sm pt-2">
+                Are you sure you want to delete{" "}
+                <strong className="text-foreground">{deletingTask?.title || "this task"}</strong>?
+                Related project and inspection records will remain unaffected.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="pt-4 border-t border-border flex gap-3 mt-4">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setOpenDeleteTaskDialog(false);
+                  setDeletingTask(null);
+                }}
+                className="rounded-xl h-11 font-bold flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={handleDeleteTask}
+                disabled={deletingTaskSubmitting}
+                className="bg-rose-600 hover:bg-rose-500 text-white font-bold h-11 rounded-xl border-0 flex-1"
+              >
+                {deletingTaskSubmitting ? "Deleting..." : "Delete Task"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

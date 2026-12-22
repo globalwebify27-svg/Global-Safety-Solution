@@ -32,6 +32,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+import { computeExpiryDateString } from "@/lib/date-utils";
 import { validateAndCompressImage } from "@/lib/image-upload";
 import { toast } from "sonner";
 
@@ -407,9 +408,7 @@ export default function InspectionsPage() {
 
   useEffect(() => {
     if (selectedInspection) {
-      const oneYearLater = new Date();
-      oneYearLater.setFullYear(oneYearLater.getFullYear() + 1);
-      const defaultExp = oneYearLater.toISOString().split("T")[0];
+      const defaultExp = computeExpiryDateString(new Date(), "1y");
       setDraftCertExpiry(defaultExp);
       
       const remarksData = parseRemarksData(selectedInspection.remarks);
@@ -885,21 +884,13 @@ export default function InspectionsPage() {
 
   const handleValidityChange = (itemId: string, item: any, validity: string) => {
     const today = new Date();
-    const testDateStr = today.toISOString();
-    const expiry = new Date(today);
-    
-    if (validity === "1y") {
-      expiry.setFullYear(expiry.getFullYear() + 1);
-    } else if (validity === "2y") {
-      expiry.setFullYear(expiry.getFullYear() + 2);
-    } else if (validity === "3y") {
-      expiry.setFullYear(expiry.getFullYear() + 3);
-    } else if (validity === "1/2y") {
-      expiry.setMonth(expiry.getMonth() + 6);
-    }
-    expiry.setDate(expiry.getDate() - 1);
-    
-    const expiryDateStr = expiry.toISOString();
+    const y = today.getFullYear();
+    const m = String(today.getMonth() + 1).padStart(2, '0');
+    const d = String(today.getDate()).padStart(2, '0');
+    const todayDateStr = `${y}-${m}-${d}`;
+    const testDateStr = `${todayDateStr}T00:00:00.000Z`;
+    const expiryOnlyStr = computeExpiryDateString(todayDateStr, validity);
+    const expiryDateStr = `${expiryOnlyStr}T00:00:00.000Z`;
     setItemValidityPeriods(prev => ({ ...prev, [itemId]: validity }));
     
     handleUpdateItem(

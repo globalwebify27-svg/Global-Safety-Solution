@@ -35,6 +35,17 @@ interface Inspection {
   status: string;
 }
 
+interface ClientAddressItem {
+  id?: string;
+  label?: string;
+  address_line: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  pincode?: string;
+  is_primary?: boolean;
+}
+
 interface Client {
   id: string;
   name: string;
@@ -45,7 +56,11 @@ interface Client {
   gst_number?: string;
   pan_number?: string;
   industry?: string;
+  billing_address?: string;
   city?: string;
+  state?: string;
+  country?: string;
+  pincode?: string;
   is_active: boolean;
   assigned_staff?: {
     id: string;
@@ -63,6 +78,7 @@ interface Client {
     phone?: string;
     is_primary?: boolean;
   }[];
+  addresses?: ClientAddressItem[];
 }
 
 function getClientWorkStats(client: Client) {
@@ -154,7 +170,8 @@ export default function ClientsPage() {
     state: '',
     billing_address: '',
     assigned_staff_id: '',
-    contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }]
+    contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }],
+    addresses: [{ label: 'Head Office', address_line: '', city: '', state: '', country: 'India', pincode: '', is_primary: true }]
   });
   const [activeTab, setActiveTab] = useState("basic");
   const [submitting, setSubmitting] = useState(false);
@@ -172,7 +189,8 @@ export default function ClientsPage() {
     state: '',
     billing_address: '',
     assigned_staff_id: '',
-    contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }]
+    contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }],
+    addresses: [{ label: 'Head Office', address_line: '', city: '', state: '', country: 'India', pincode: '', is_primary: true }]
   });
   const [editActiveTab, setEditActiveTab] = useState("basic");
 
@@ -191,18 +209,19 @@ export default function ClientsPage() {
     fetch(`${API_BASE_URL}/clients`, {
       headers: { Authorization: `Bearer ${token}` }
     })
-    .then(r => r.json())
-    .then(data => {
-      if (Array.isArray(data)) {
+    .then(async (r) => {
+      const data = await r.json().catch(() => null);
+      if (r.ok && Array.isArray(data)) {
         setClients(data);
       } else {
-        console.error("Failed to load clients data:", data);
+        console.warn("Failed to load clients data:", r.status, data);
         setClients([]);
       }
       setLoading(false);
     })
     .catch((e) => {
-      console.error(e);
+      console.warn("Failed to load clients:", e);
+      setClients([]);
       setLoading(false);
     });
 
@@ -252,11 +271,54 @@ export default function ClientsPage() {
     });
   };
 
+  const handleSelectPrimaryAddress = (index: number) => {
+    const newAddresses = formData.addresses.map((a, i) => ({
+      ...a,
+      is_primary: i === index
+    }));
+    const primary = newAddresses[index];
+    setFormData({
+      ...formData,
+      addresses: newAddresses,
+      billing_address: primary.address_line || formData.billing_address,
+      city: primary.city || formData.city,
+      state: primary.state || formData.state,
+    });
+  };
+
+  const handleSelectEditPrimaryAddress = (index: number) => {
+    const newAddresses = editFormData.addresses.map((a, i) => ({
+      ...a,
+      is_primary: i === index
+    }));
+    const primary = newAddresses[index];
+    setEditFormData({
+      ...editFormData,
+      addresses: newAddresses,
+      billing_address: primary.address_line || editFormData.billing_address,
+      city: primary.city || editFormData.city,
+      state: primary.state || editFormData.state,
+    });
+  };
+
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
     setSubmitting(true);
     try {
+      const validAddresses = formData.addresses
+        .map(a => ({
+          label: a.label.trim() || undefined,
+          address_line: a.address_line.trim() || "",
+          city: a.city.trim() || undefined,
+          state: a.state.trim() || undefined,
+          country: a.country.trim() || undefined,
+          pincode: a.pincode.trim() || undefined,
+          is_primary: !!a.is_primary,
+        }))
+        .filter(a => a.address_line || a.city || a.state || a.pincode);
+      const primaryAddr = validAddresses.find(a => a.is_primary) || validAddresses[0];
+
       const cleanFormData = {
         name: formData.name.trim(),
         email: formData.email.trim() || undefined,
@@ -264,11 +326,14 @@ export default function ClientsPage() {
         gst_number: formData.gst_number.trim() || undefined,
         pan_number: formData.pan_number.trim() || undefined,
         industry: formData.industry.trim() || undefined,
-        city: formData.city.trim() || undefined,
-        state: formData.state.trim() || undefined,
-        billing_address: formData.billing_address.trim() || undefined,
+        city: primaryAddr?.city || formData.city.trim() || undefined,
+        state: primaryAddr?.state || formData.state.trim() || undefined,
+        billing_address: primaryAddr?.address_line || formData.billing_address.trim() || undefined,
+        country: primaryAddr?.country || undefined,
+        pincode: primaryAddr?.pincode || undefined,
         assigned_staff_id: formData.assigned_staff_id || undefined,
         is_active: true,
+        addresses: validAddresses,
         contacts: formData.contacts
           .map(c => ({
             name: c.name.trim() || undefined,
@@ -290,7 +355,7 @@ export default function ClientsPage() {
       });
       if (res.ok) {
         setOpen(false);
-        setFormData({ name: '', email: '', phone: '', gst_number: '', pan_number: '', industry: '', city: '', state: '', billing_address: '', assigned_staff_id: '', contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }] });
+        setFormData({ name: '', email: '', phone: '', gst_number: '', pan_number: '', industry: '', city: '', state: '', billing_address: '', assigned_staff_id: '', contacts: [{ name: '', designation: '', email: '', phone: '', is_primary: true }], addresses: [{ label: 'Head Office', address_line: '', city: '', state: '', country: 'India', pincode: '', is_primary: true }] });
         setActiveTab("basic");
         fetchClients();
       } else {
@@ -312,6 +377,19 @@ export default function ClientsPage() {
     if (!token || !editingClient) return;
     setSubmitting(true);
     try {
+      const validAddresses = editFormData.addresses
+        .map(a => ({
+          label: a.label.trim() || undefined,
+          address_line: a.address_line.trim() || "",
+          city: a.city.trim() || undefined,
+          state: a.state.trim() || undefined,
+          country: a.country.trim() || undefined,
+          pincode: a.pincode.trim() || undefined,
+          is_primary: !!a.is_primary,
+        }))
+        .filter(a => a.address_line || a.city || a.state || a.pincode);
+      const primaryAddr = validAddresses.find(a => a.is_primary) || validAddresses[0];
+
       const cleanFormData = {
         name: editFormData.name.trim(),
         email: editFormData.email.trim() || null,
@@ -319,10 +397,13 @@ export default function ClientsPage() {
         gst_number: editFormData.gst_number.trim() || null,
         pan_number: editFormData.pan_number.trim() || null,
         industry: editFormData.industry.trim() || null,
-        city: editFormData.city.trim() || null,
-        state: editFormData.state.trim() || null,
-        billing_address: editFormData.billing_address.trim() || null,
+        city: primaryAddr?.city ?? (editFormData.city.trim() || null),
+        state: primaryAddr?.state ?? (editFormData.state.trim() || null),
+        billing_address: primaryAddr ? (primaryAddr.address_line || null) : (editFormData.billing_address.trim() || null),
+        country: primaryAddr?.country ?? undefined,
+        pincode: primaryAddr?.pincode ?? undefined,
         assigned_staff_id: editFormData.assigned_staff_id || null,
+        addresses: validAddresses,
         contacts: editFormData.contacts
           .map(c => ({
             name: c.name.trim() || undefined,
@@ -560,31 +641,158 @@ export default function ClientsPage() {
 
               {/* Address Tab */}
               {activeTab === 'address' && (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="billing_address" className="text-foreground/80">Organization Address</Label>
-                    <div className="relative">
-                      <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                      <Input id="billing_address" value={formData.billing_address} onChange={(e) => setFormData({...formData, billing_address: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="123 Corporate Park, Main Street" />
-                    </div>
-                  </div>
-                  
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="city" className="text-foreground/80">City</Label>
-                      <div className="relative">
-                        <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                        <Input id="city" value={formData.city} onChange={(e) => setFormData({...formData, city: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="Mumbai" />
+                <div className="space-y-6 max-h-[55vh] overflow-y-auto pr-1">
+                  {formData.addresses.map((addr, index) => (
+                    <div key={index} className="p-4 rounded-xl border border-border bg-accent/5 relative space-y-4">
+                      {index > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newAddresses = [...formData.addresses];
+                            const removedWasPrimary = newAddresses[index].is_primary;
+                            newAddresses.splice(index, 1);
+                            if (removedWasPrimary && newAddresses.length > 0) {
+                              newAddresses[0].is_primary = true;
+                            }
+                            setFormData({ ...formData, addresses: newAddresses });
+                          }}
+                          className="absolute top-4 right-4 text-muted-foreground hover:text-red-500 text-sm font-medium"
+                        >
+                          Remove
+                        </button>
+                      )}
+
+                      <div className="space-y-2">
+                        <Label className="text-foreground/80">Address Label / Site Name</Label>
+                        <div className="relative">
+                          <Building2 className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                          <Input
+                            value={addr.label}
+                            onChange={(e) => {
+                              const newAddresses = [...formData.addresses];
+                              newAddresses[index].label = e.target.value;
+                              setFormData({ ...formData, addresses: newAddresses });
+                            }}
+                            className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                            placeholder="e.g. Head Office, Plant 2, Warehouse"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <Label className="text-foreground/80">Organization Address</Label>
+                        <div className="relative">
+                          <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                          <Input
+                            value={addr.address_line}
+                            onChange={(e) => {
+                              const newAddresses = [...formData.addresses];
+                              newAddresses[index].address_line = e.target.value;
+                              setFormData({ ...formData, addresses: newAddresses });
+                            }}
+                            className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                            placeholder="123 Corporate Park, Main Street"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">City</Label>
+                          <div className="relative">
+                            <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                            <Input
+                              value={addr.city}
+                              onChange={(e) => {
+                                const newAddresses = [...formData.addresses];
+                                newAddresses[index].city = e.target.value;
+                                setFormData({ ...formData, addresses: newAddresses });
+                              }}
+                              className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="Mumbai"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">State / District</Label>
+                          <div className="relative">
+                            <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                            <Input
+                              value={addr.state}
+                              onChange={(e) => {
+                                const newAddresses = [...formData.addresses];
+                                newAddresses[index].state = e.target.value;
+                                setFormData({ ...formData, addresses: newAddresses });
+                              }}
+                              className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="Maharashtra"
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">Pincode</Label>
+                          <Input
+                            value={addr.pincode}
+                            onChange={(e) => {
+                              const newAddresses = [...formData.addresses];
+                              newAddresses[index].pincode = e.target.value;
+                              setFormData({ ...formData, addresses: newAddresses });
+                            }}
+                            className="bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                            placeholder="834001"
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">Country</Label>
+                          <Input
+                            value={addr.country}
+                            onChange={(e) => {
+                              const newAddresses = [...formData.addresses];
+                              newAddresses[index].country = e.target.value;
+                              setFormData({ ...formData, addresses: newAddresses });
+                            }}
+                            className="bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                            placeholder="India"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-border/40">
+                        <input
+                          type="radio"
+                          id={`primary-addr-onboard-${index}`}
+                          name="primary-addr-onboard"
+                          checked={!!addr.is_primary}
+                          onChange={() => handleSelectPrimaryAddress(index)}
+                          className="h-4 w-4 border-border text-primary focus:ring-primary accent-emerald-500 cursor-pointer"
+                        />
+                        <Label htmlFor={`primary-addr-onboard-${index}`} className="text-xs font-bold text-foreground cursor-pointer flex items-center gap-1.5">
+                          {addr.is_primary ? (
+                            <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full border border-emerald-500/20">Primary Address</span>
+                          ) : (
+                            <span className="text-muted-foreground hover:text-foreground transition-colors">Set as Primary Address</span>
+                          )}
+                        </Label>
                       </div>
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="state" className="text-foreground/80">State / District</Label>
-                      <div className="relative">
-                        <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                        <Input id="state" value={formData.state} onChange={(e) => setFormData({...formData, state: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="Maharashtra" />
-                      </div>
-                    </div>
-                  </div>
+                  ))}
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setFormData({
+                        ...formData,
+                        addresses: [
+                          ...formData.addresses,
+                          { label: '', address_line: '', city: '', state: '', country: 'India', pincode: '', is_primary: false }
+                        ]
+                      });
+                    }}
+                    className="w-full border-dashed border-2 text-primary hover:text-primary hover:bg-primary/5"
+                  >
+                    <Plus className="w-4 h-4 mr-2" /> Add More Address
+                  </Button>
                 </div>
               )}
 
@@ -845,31 +1053,158 @@ export default function ClientsPage() {
 
                 {/* Address Tab */}
                 {editActiveTab === 'address' && (
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="edit_billing_address" className="text-foreground/80">Organization Address</Label>
-                      <div className="relative">
-                        <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                        <Input id="edit_billing_address" value={editFormData.billing_address || ""} onChange={(e) => setEditFormData({...editFormData, billing_address: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="123 Corporate Park, Main Street" />
-                      </div>
-                    </div>
-                    
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="edit_city" className="text-foreground/80">City</Label>
-                        <div className="relative">
-                          <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                          <Input id="edit_city" value={editFormData.city || ""} onChange={(e) => setEditFormData({...editFormData, city: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="Mumbai" />
+                  <div className="space-y-6 max-h-[55vh] overflow-y-auto pr-1">
+                    {editFormData.addresses.map((addr, index) => (
+                      <div key={index} className="p-4 rounded-xl border border-border bg-accent/5 relative space-y-4">
+                        {index > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const newAddresses = [...editFormData.addresses];
+                              const removedWasPrimary = newAddresses[index].is_primary;
+                              newAddresses.splice(index, 1);
+                              if (removedWasPrimary && newAddresses.length > 0) {
+                                newAddresses[0].is_primary = true;
+                              }
+                              setEditFormData({ ...editFormData, addresses: newAddresses });
+                            }}
+                            className="absolute top-4 right-4 text-muted-foreground hover:text-red-500 text-sm font-medium"
+                          >
+                            Remove
+                          </button>
+                        )}
+
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">Address Label / Site Name</Label>
+                          <div className="relative">
+                            <Building2 className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                            <Input
+                              value={addr.label || ""}
+                              onChange={(e) => {
+                                const newAddresses = [...editFormData.addresses];
+                                newAddresses[index].label = e.target.value;
+                                setEditFormData({ ...editFormData, addresses: newAddresses });
+                              }}
+                              className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="e.g. Head Office, Plant 2, Warehouse"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label className="text-foreground/80">Organization Address</Label>
+                          <div className="relative">
+                            <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                            <Input
+                              value={addr.address_line || ""}
+                              onChange={(e) => {
+                                const newAddresses = [...editFormData.addresses];
+                                newAddresses[index].address_line = e.target.value;
+                                setEditFormData({ ...editFormData, addresses: newAddresses });
+                              }}
+                              className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="123 Corporate Park, Main Street"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <Label className="text-foreground/80">City</Label>
+                            <div className="relative">
+                              <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                              <Input
+                                value={addr.city || ""}
+                                onChange={(e) => {
+                                  const newAddresses = [...editFormData.addresses];
+                                  newAddresses[index].city = e.target.value;
+                                  setEditFormData({ ...editFormData, addresses: newAddresses });
+                                }}
+                                className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                                placeholder="Mumbai"
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-foreground/80">State / District</Label>
+                            <div className="relative">
+                              <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                              <Input
+                                value={addr.state || ""}
+                                onChange={(e) => {
+                                  const newAddresses = [...editFormData.addresses];
+                                  newAddresses[index].state = e.target.value;
+                                  setEditFormData({ ...editFormData, addresses: newAddresses });
+                                }}
+                                className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                                placeholder="Maharashtra"
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-foreground/80">Pincode</Label>
+                            <Input
+                              value={addr.pincode || ""}
+                              onChange={(e) => {
+                                const newAddresses = [...editFormData.addresses];
+                                newAddresses[index].pincode = e.target.value;
+                                setEditFormData({ ...editFormData, addresses: newAddresses });
+                              }}
+                              className="bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="834001"
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label className="text-foreground/80">Country</Label>
+                            <Input
+                              value={addr.country || ""}
+                              onChange={(e) => {
+                                const newAddresses = [...editFormData.addresses];
+                                newAddresses[index].country = e.target.value;
+                                setEditFormData({ ...editFormData, addresses: newAddresses });
+                              }}
+                              className="bg-background border-border text-foreground placeholder:text-muted-foreground/50"
+                              placeholder="India"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-2 border-t border-border/40">
+                          <input
+                            type="radio"
+                            id={`primary-addr-edit-${index}`}
+                            name="primary-addr-edit"
+                            checked={!!addr.is_primary}
+                            onChange={() => handleSelectEditPrimaryAddress(index)}
+                            className="h-4 w-4 border-border text-primary focus:ring-primary accent-emerald-500 cursor-pointer"
+                          />
+                          <Label htmlFor={`primary-addr-edit-${index}`} className="text-xs font-bold text-foreground cursor-pointer flex items-center gap-1.5">
+                            {addr.is_primary ? (
+                              <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full border border-emerald-500/20">Primary Address</span>
+                            ) : (
+                              <span className="text-muted-foreground hover:text-foreground transition-colors">Set as Primary Address</span>
+                            )}
+                          </Label>
                         </div>
                       </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="edit_state" className="text-foreground/80">State / District</Label>
-                        <div className="relative">
-                          <MapPin className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
-                          <Input id="edit_state" value={editFormData.state || ""} onChange={(e) => setEditFormData({...editFormData, state: e.target.value})} className="pl-9 bg-background border-border text-foreground placeholder:text-muted-foreground/50" placeholder="Maharashtra" />
-                        </div>
-                      </div>
-                    </div>
+                    ))}
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setEditFormData({
+                          ...editFormData,
+                          addresses: [
+                            ...editFormData.addresses,
+                            { label: '', address_line: '', city: '', state: '', country: 'India', pincode: '', is_primary: false }
+                          ]
+                        });
+                      }}
+                      className="w-full border-dashed border-2 text-primary hover:text-primary hover:bg-primary/5"
+                    >
+                      <Plus className="w-4 h-4 mr-2" /> Add More Address
+                    </Button>
                   </div>
                 )}
 
@@ -1112,7 +1447,26 @@ export default function ClientsPage() {
                                   phone: contact.phone || "",
                                   is_primary: !!contact.is_primary,
                                 }))
-                              : [{ name: '', designation: '', email: '', phone: '', is_primary: true }]
+                              : [{ name: '', designation: '', email: '', phone: '', is_primary: true }],
+                            addresses: (c as any).addresses && (c as any).addresses.length > 0
+                              ? (c as any).addresses.map((addr: any) => ({
+                                  label: addr.label || "",
+                                  address_line: addr.address_line || "",
+                                  city: addr.city || "",
+                                  state: addr.state || "",
+                                  country: addr.country || "India",
+                                  pincode: addr.pincode || "",
+                                  is_primary: !!addr.is_primary,
+                                }))
+                              : [{
+                                  label: 'Head Office',
+                                  address_line: (c as any).billing_address || "",
+                                  city: c.city || "",
+                                  state: (c as any).state || "",
+                                  country: (c as any).country || "India",
+                                  pincode: (c as any).pincode || "",
+                                  is_primary: true,
+                                }]
                           });
                           setEditActiveTab("basic");
                           setEditOpen(true);

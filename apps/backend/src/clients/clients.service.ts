@@ -13,48 +13,98 @@ export class ClientsService {
     private whatsappQueue: WhatsAppQueueService,
   ) {}
 
-  async findAll() {
-    return this.prisma.client.findMany({
-      orderBy: { created_at: 'desc' },
-      include: {
-        contacts: true,
-        compliances: true,
-        assigned_staff: {
-          include: {
-            assigned_clients: true,
-          },
+  private isMissingAddressRelationError(err: any): boolean {
+    const msg = String(err?.message || '');
+    return (
+      err?.code === 'P2021' ||
+      msg.includes('client_addresses') ||
+      msg.includes('addresses`') ||
+      msg.includes('Unknown field `addresses`') ||
+      msg.includes('Unknown argument `addresses`')
+    );
+  }
+
+  private buildLegacyAddressFallback(client: any) {
+    if (!client) return client;
+    if (Array.isArray(client.addresses)) return client;
+    const hasLegacy = client.billing_address || client.city || client.state || client.pincode;
+    return {
+      ...client,
+      addresses: hasLegacy
+        ? [
+            {
+              id: `legacy-${client.id}`,
+              client_id: client.id,
+              label: 'Primary Address',
+              address_line: client.billing_address || '',
+              city: client.city || null,
+              state: client.state || null,
+              country: client.country || null,
+              pincode: client.pincode || null,
+              is_primary: true,
+            },
+          ]
+        : [],
+    };
+  }
+
+  private getClientInclude(includeAddresses: boolean): any {
+    return {
+      contacts: true,
+      ...(includeAddresses
+        ? {
+            addresses: {
+              orderBy: [{ is_primary: 'desc' as const }, { created_at: 'asc' as const }],
+            },
+          }
+        : {}),
+      compliances: true,
+      assigned_staff: {
+        include: {
+          assigned_clients: true,
         },
-        projects: {
-          include: {
-            tasks: true,
-            work_orders: true,
-          },
-        },
-        inspections: true,
       },
-    });
+      projects: {
+        include: {
+          tasks: true,
+          work_orders: true,
+        },
+      },
+      inspections: true,
+    };
+  }
+
+  async findAll() {
+    try {
+      return await this.prisma.client.findMany({
+        orderBy: { created_at: 'desc' },
+        include: this.getClientInclude(true),
+      });
+    } catch (err: any) {
+      if (!this.isMissingAddressRelationError(err)) throw err;
+      const rows = await this.prisma.client.findMany({
+        orderBy: { created_at: 'desc' },
+        include: this.getClientInclude(false),
+      });
+      return rows.map((c) => this.buildLegacyAddressFallback(c));
+    }
   }
 
   async findOne(id: string) {
-    const client = await this.prisma.client.findUnique({
-      where: { id },
-      include: {
-        contacts: true,
-        compliances: true,
-        assigned_staff: {
-          include: {
-            assigned_clients: true,
-          },
-        },
-        projects: {
-          include: {
-            tasks: true,
-            work_orders: true,
-          },
-        },
-        inspections: true,
-      },
-    });
+    let client: any;
+    try {
+      client = await this.prisma.client.findUnique({
+        where: { id },
+        include: this.getClientInclude(true),
+      });
+    } catch (err: any) {
+      if (!this.isMissingAddressRelationError(err)) throw err;
+      client = await this.prisma.client.findUnique({
+        where: { id },
+        include: this.getClientInclude(false),
+      });
+      client = this.buildLegacyAddressFallback(client);
+    }
 
     if (!client) return null;
 
@@ -102,6 +152,54 @@ export class ClientsService {
     } else {
       delete data.contacts;
     }
+    if (data.addresses && Array.isArray(data.addresses)) {
+      const validAddresses = data.addresses
+        .map((a: any) => ({
+          label: a.label ? String(a.label).trim() : null,
+          address_line: a.address_line ? String(a.address_line).trim() : '',
+          city: a.city ? String(a.city).trim() : null,
+          state: a.state ? String(a.state).trim() : null,
+          country: a.country ? String(a.country).trim() : null,
+          pincode: a.pincode ? String(a.pincode).trim() : null,
+          is_primary: !!a.is_primary,
+        }))
+        .filter((a: any) => a.address_line || a.city || a.state || a.pincode);
+
+      if (validAddresses.length > 0) {
+        let primaryAddr = validAddresses.find((a: any) => a.is_primary);
+        if (!primaryAddr) {
+          primaryAddr = validAddresses[0];
+          primaryAddr.is_primary = true;
+        } else {
+          validAddresses.forEach((a: any) => {
+            a.is_primary = a === primaryAddr;
+          });
+        }
+
+        data.billing_address = primaryAddr.address_line || data.billing_address || null;
+        data.city = primaryAddr.city || data.city || null;
+        data.state = primaryAddr.state || data.state || null;
+        data.country = primaryAddr.country || data.country || null;
+        data.pincode = primaryAddr.pincode || data.pincode || null;
+
+        data.addresses = {
+          create: validAddresses.map((a: any) => ({
+            label: a.label,
+            address_line: a.address_line || [a.city, a.state, a.pincode].filter(Boolean).join(', '),
+            city: a.city,
+            state: a.state,
+            country: a.country,
+            pincode: a.pincode,
+            is_primary: !!a.is_primary,
+          })),
+        };
+      } else {
+        delete data.addresses;
+      }
+    } else {
+      delete data.addresses;
+    }
+
     if (!data.assigned_staff_id) {
       const superAdmin = await this.prisma.user.findFirst({
         where: { email: 'admin@globalsafety.com' }
@@ -110,7 +208,14 @@ export class ClientsService {
         data.assigned_staff_id = superAdmin.id;
       }
     }
-    return this.prisma.client.create({ data });
+    try {
+      return await this.prisma.client.create({ data });
+    } catch (err: any) {
+      if (!this.isMissingAddressRelationError(err)) throw err;
+      const { addresses: _ignoredAddresses, ...legacyCreateData } = data;
+      const created = await this.prisma.client.create({ data: legacyCreateData });
+      return this.buildLegacyAddressFallback(created);
+    }
   }
 
   async update(id: string, data: any) {
@@ -201,7 +306,7 @@ export class ClientsService {
       }
     }
 
-    const { contacts, ...rest } = data;
+    const { contacts, addresses, ...rest } = data;
     const updateData: any = { ...rest };
     if (contacts && Array.isArray(contacts)) {
       const validContacts = contacts.filter((c: any) => c.name || c.email || c.phone);
@@ -229,10 +334,71 @@ export class ClientsService {
       };
     }
 
-    return this.prisma.client.update({
-      where: { id },
-      data: updateData,
-    });
+    if (addresses && Array.isArray(addresses)) {
+      const validAddresses = addresses
+        .map((a: any) => ({
+          label: a.label ? String(a.label).trim() : null,
+          address_line: a.address_line ? String(a.address_line).trim() : '',
+          city: a.city ? String(a.city).trim() : null,
+          state: a.state ? String(a.state).trim() : null,
+          country: a.country ? String(a.country).trim() : null,
+          pincode: a.pincode ? String(a.pincode).trim() : null,
+          is_primary: !!a.is_primary,
+        }))
+        .filter((a: any) => a.address_line || a.city || a.state || a.pincode);
+
+      if (validAddresses.length > 0) {
+        const primaryAddr = validAddresses.find((a: any) => a.is_primary) || validAddresses[0];
+        validAddresses.forEach((a: any) => {
+          a.is_primary = a === primaryAddr;
+        });
+
+        updateData.billing_address = primaryAddr.address_line || null;
+        updateData.city = primaryAddr.city || null;
+        updateData.state = primaryAddr.state || null;
+        updateData.country = primaryAddr.country || null;
+        updateData.pincode = primaryAddr.pincode || null;
+
+        updateData.addresses = {
+          deleteMany: {},
+          create: validAddresses.map((a: any) => ({
+            label: a.label,
+            address_line: a.address_line || [a.city, a.state, a.pincode].filter(Boolean).join(', '),
+            city: a.city,
+            state: a.state,
+            country: a.country,
+            pincode: a.pincode,
+            is_primary: !!a.is_primary,
+          })),
+        };
+      } else {
+        updateData.addresses = { deleteMany: {} };
+      }
+    }
+
+    try {
+      return await this.prisma.client.update({
+        where: { id },
+        data: updateData,
+        include: {
+          contacts: true,
+          addresses: {
+            orderBy: [{ is_primary: 'desc' }, { created_at: 'asc' }],
+          },
+        } as any,
+      });
+    } catch (err: any) {
+      if (!this.isMissingAddressRelationError(err)) throw err;
+      const { addresses: _ignoredAddresses, ...legacyUpdateData } = updateData;
+      const updated = await this.prisma.client.update({
+        where: { id },
+        data: legacyUpdateData,
+        include: {
+          contacts: true,
+        },
+      });
+      return this.buildLegacyAddressFallback(updated);
+    }
   }
 
   async remove(id: string) {
